@@ -32,17 +32,19 @@ $hash = (Get-FileHash dist\AnyVPNKillSwitch.exe -Algorithm SHA256).Hash.ToLower(
 "$hash  AnyVPNKillSwitch.exe" | Set-Content -Encoding ascii dist\SHA256SUMS.txt
 
 $offered = if ($PreRelease) { "" } else { " Installed copies offer this update by themselves." }
+$download = "https://github.com/farshad-zamani/anyvpn-kill-switch/releases/download/v$Version/AnyVPNKillSwitch.exe"
 $body = @"
-$Notes
+**[Download AnyVPNKillSwitch.exe]($download)** and run it as Administrator.$offered
 
-**Download** ``AnyVPNKillSwitch.exe`` below and run it as Administrator.$offered
+$Notes
 
 SHA-256: ``$hash``
 
 ---
 Made by [CloudTart](https://cloudtart.com): web design, SEO and digital marketing.
 "@
-Set-Content -Encoding utf8 dist\notes.md $body
+# without a byte order mark, which would show up on the release page
+[IO.File]::WriteAllText("$PSScriptRoot\dist\notes.md", $body, (New-Object Text.UTF8Encoding($false)))
 
 $extra = @()
 if ($PreRelease) { $extra += "--prerelease" }
