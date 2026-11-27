@@ -1,0 +1,65 @@
+#ifndef ANYVPN_NATIVE_H
+#define ANYVPN_NATIVE_H
+#include <stdint.h>
+#include <wchar.h>
+
+/* wfp_windows.c : Windows Filtering Platform */
+int      wf_leftover(void);
+uint32_t wf_init(const wchar_t *selfPath);
+uint32_t wf_set_base(const wchar_t **apps, int napps, int allowLan, int *badApps);
+uint32_t wf_open(int ipv6, const uint64_t *luids, int nluids);
+uint32_t wf_close(void);
+void     wf_fail_closed(void);
+int      wf_verify(void);
+uint32_t wf_remove_all(void);
+void     wf_kill_tcp(const wchar_t **apps, int napps, int allowLan);
+
+/* net_windows.c */
+void net_watch_start(void);
+int  net_wait(int ms);
+int  net_fingerprint(char *buf, int cap);
+int  net_best_luids(uint64_t *out, int cap);
+void net_proxy(char *buf, int cap);
+void net_programs(char *buf, int cap);
+int  net_adapter(uint64_t luid, uint32_t *ifType, int *hardware, char *name, int cap);
+void net_bypassers(char *buf, int cap);
+void net_dns_servers(char *buf, int cap);
+
+/* sys_windows.c */
+int      sys_single_instance(void);
+int      sys_pipe_listen(void);
+int      sys_pipe_next(char *buf, int cap);
+void     sys_pipe_reply(const char *data, int len);
+int      sys_pipe_call(const char *req, int reqLen, char *resp, int cap);
+uint32_t sys_spawn(wchar_t *cmdline, int newConsole);
+void     sys_console_init(void);
+int      sys_msgbox(const wchar_t *text, const wchar_t *title, int yesNo);
+void     sys_wait_process(uint32_t pid, uint32_t ms);
+void     sys_open(const wchar_t *url);
+void     sys_console(int newWindow);
+
+/* tray_windows.c */
+enum { TRAY_PANEL = 1, TRAY_APPROVE, TRAY_CHECK, TRAY_BLOCK, TRAY_STOP, TRAY_SUSPEND, TRAY_RESUME,
+       TRAY_WINDOW, TRAY_UPDATES, TRAY_SITE };
+int  tray_run(void);
+void tray_set(int state, const wchar_t *status);
+void tray_balloon(const wchar_t *title, const wchar_t *text, int warning);
+void tray_quit(void);
+
+/* gui_windows.c : the window. Every gui_ function may be called from any thread. */
+enum { UI_READY = 1, UI_APPROVE, UI_BLOCK, UI_CHECK, UI_POWER, UI_FOLLOW, UI_ADD_COUNTRY, UI_DEL_COUNTRY,
+       UI_ROW_ALLOW, UI_ROW_BLOCK, UI_ROW_REMOVE, UI_ADD_RANGE, UI_PROGRAMS, UI_UPDATE, UI_CHECK_UPDATE,
+       UI_SITE, UI_CONTACT };
+enum { UI_HEADLINE = 1, UI_DETAIL, UI_INFO, UI_WARNING, UI_UPDATE_BUTTON, UI_POWER_BUTTON, UI_VERSION };
+enum { UI_LIST_COUNTRIES = 1, UI_LIST_BLOCKED, UI_LIST_ROWS };
+int  gui_focus_existing(void);
+void gui_run(const wchar_t *version);
+void gui_text(int field, const wchar_t *text);
+void gui_color(int color);
+void gui_list(int list, const wchar_t *lines);
+void gui_enable(int running, int canApprove);
+void gui_follow(int index);
+int  gui_ask(const wchar_t *text, int yesNo);
+int  gui_menu(const wchar_t *lines);
+void gui_close(void);
+#endif

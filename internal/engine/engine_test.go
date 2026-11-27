@@ -1,0 +1,682 @@
+package engine
+
+import (
+	"errors"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"anyvpn/internal/policy"
+)
+
+type fakeFW struct {
+	open, v6, moved bool
+	trapped         bool // checks cannot get through while closed
+	kills, captures int
+	opens, closes   int
+	openErr         error
+}
+
+func (f *fakeFW) Capture()              { f.captures++ }
+func (f *fakeFW) InterfacesMoved() bool { return f.moved }
+func (f *fakeFW) Open(v6 bool) error {
+	if f.openErr != nil {
+		return f.openErr
+	}
+	f.opens++
+	f.open, f.v6 = true, v6
+	return nil
+}
+func (f *fakeFW) Close() error          { f.closes++; f.open = false; return nil }
+func (f *fakeFW) CanVerifyClosed() bool { return !f.trapped }
+func (f *fakeFW) KillConnections()      { f.kills++ }
+
+var (
+	ipA  = netip.MustParseAddr("5.6.7.8")  // DE, AS100
+	ipA2 = netip.MustParseAddr("5.6.99.1") // DE, AS100 (same provider, other range)
+	ipA3 = netip.MustParseAddr("5.9.0.1")  // DE, AS200 (same country, other provider)
+	ipB  = netip.MustParseAddr("9.9.9.10") // NL, AS300
+	ipX  = netip.MustParseAddr("44.1.2.3") // XA: the country the tests block
+	px   = netip.MustParseAddr("45.1.2.3") // DE
+)
+
+type fakeGeo map[netip.Addr]policy.Location
+
+func (g fakeGeo) Locate(a netip.Addr) policy.Location { return g[a] }
+
+var geo = fakeGeo{
+	ipA:  {Country: "DE", ASN: 100},
+	ipA2: {Country: "DE", ASN: 100},
+	ipA3: {Country: "DE", ASN: 200},
+	ipB:  {Country: "NL", ASN: 300},
+	ipX:  {Country: "XA", ASN: 400},
+	px:   {Country: "DE", ASN: 100},
+}
+
+type rig struct {
+	e      *Engine
+	fw     *fakeFW
+	t      time.Time
+	opt    Options
+	events []Event
+}
+
+func defaults() Options {
+	return Options{
+		Rules:         policy.Rules{Follow: policy.FollowIP, PrefixBits: 32},
+		MaxUnverified: 10 * time.Second,
+		MaxSilence:    3 * time.Second,
+		AutoResume:    true,
+	}
+}
+
+func newRig(change ...func(*Options)) *rig {
+	r := &rig{fw: &fakeFW{}, t: time.Unix(1000, 0), opt: defaults()}
+	for _, f := range change {
+		f(&r.opt)
+	}
+	r.e = New(r.fw, geo, r.opt, func(ev Event) { r.events = append(r.events, ev) }, func() time.Time { return r.t })
+	return r
+}
+
+func blockXA(o *Options)  { o.Rules.BlockCountries = []string{"XA"} }
+func noResume(o *Options) { o.AutoResume = false }
+
+func (r *rig) wait(d time.Duration) { r.t = r.t.Add(d); r.e.Tick() }
+func (r *rig) see(c policy.Channel, ip netip.Addr) {
+	r.e.Observe(Observation{Channel: c, IP: ip, Source: "test"}, r.e.Epoch())
+}
+func (r *rig) lock(t *testing.T, c policy.Candidate) {
+	t.Helper()
+	if err := r.e.Lock(c, nil, r.e.Epoch(), len(c[policy.Proxy]) > 0, false); err != nil {
+		t.Fatal(err)
+	}
+}
+func (r *rig) expect(t *testing.T, s State) {
+	t.Helper()
+	if r.e.State() != s {
+		t.Fatalf("state %v, want %v (%s)", r.e.State(), s, r.e.Report())
+	}
+	if s != Learning && r.fw.open != (s == Armed) {
+		t.Fatalf("state %v but gate open=%v", s, r.fw.open)
+	}
+}
+
+// feed reports an address every second for n seconds.
+func (r *rig) feed(c policy.Channel, ip netip.Addr, n int) {
+	for range n {
+		r.see(c, ip)
+		r.wait(time.Second)
+	}
+}
+
+func one(ip netip.Addr) policy.Candidate { return policy.Candidate{policy.IPv4: {ip}} }
+
+func TestChangedAddressBlocks(t *testing.T) {
+	r := newRig(noResume)
+	r.lock(t, one(ipA))
+	r.expect(t, Armed)
+	if r.fw.v6 {
+		t.Fatal("IPv6 must stay blocked when it was not seen")
+	}
+	r.see(policy.IPv4, ipB)
+	r.expect(t, Blocked)
+	if r.fw.kills != 1 {
+		t.Fatal("existing connections not reset")
+	}
+	// with auto_resume off the old address must not reopen by itself
+	r.feed(policy.IPv4, ipA, 20)
+	r.expect(t, Blocked)
+	r.lock(t, one(ipB))
+	r.expect(t, Armed)
+}
+
+func TestAutoResumeNeedsStableAcceptedAddress(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	r.see(policy.IPv4, ipB)
+	r.expect(t, Blocked)
+	r.see(policy.IPv4, ipA)
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Blocked) // not stable yet
+	r.wait(2 * time.Second)
+	r.see(policy.IPv4, ipB) // a bad answer restarts the clock
+	r.wait(2 * time.Second)
+	r.see(policy.IPv4, ipA)
+	r.wait(2 * time.Second)
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Blocked)
+	r.wait(2 * time.Second)
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Armed)
+}
+
+func TestFlappingStopsAutoResume(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	for i := range resumeLimit {
+		r.see(policy.IPv4, ipB)
+		r.expect(t, Blocked)
+		r.feed(policy.IPv4, ipA, 6)
+		if r.e.State() != Armed {
+			t.Fatalf("round %d did not resume", i)
+		}
+	}
+	r.see(policy.IPv4, ipB)
+	r.feed(policy.IPv4, ipA, 20)
+	r.expect(t, Blocked)
+	if !strings.Contains(r.e.Report(), "unstable") {
+		t.Fatal(r.e.Report())
+	}
+}
+
+func TestManualBlockNeverResumes(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	r.e.ManualBlock()
+	r.feed(policy.IPv4, ipA, 20)
+	r.expect(t, Blocked)
+
+	// a user block on top of an automatic one stays a user block
+	r = newRig()
+	r.lock(t, one(ipA))
+	r.see(policy.IPv4, ipB)
+	r.e.ManualBlock()
+	r.feed(policy.IPv4, ipA, 20)
+	r.expect(t, Blocked)
+}
+
+func TestBlockedCountry(t *testing.T) {
+	r := newRig(blockXA)
+	if r.e.Lock(one(ipX), nil, r.e.Epoch(), false, false) == nil || r.fw.open {
+		t.Fatal("approved an address in a blocked country")
+	}
+	r.lock(t, one(ipA))
+	r.see(policy.IPv4, ipX)
+	r.expect(t, Blocked)
+	// cannot be approved while there
+	if r.e.Lock(one(ipX), nil, r.e.Epoch(), false, false) == nil {
+		t.Fatal("approved while blocked")
+	}
+	r.expect(t, Blocked)
+	r.feed(policy.IPv4, ipA, 8)
+	r.expect(t, Armed)
+}
+
+func TestBlockedCountryFromLiveReportWinsOverDatabase(t *testing.T) {
+	r := newRig(blockXA)
+	r.lock(t, one(ipA))
+	r.e.Observe(Observation{Channel: policy.IPv4, IP: ipA, Country: "XA", Source: "trace"}, r.e.Epoch())
+	r.expect(t, Blocked)
+}
+
+func TestBlockedCountryBeatsTrustedRange(t *testing.T) {
+	r := newRig(blockXA, func(o *Options) { o.Rules.TrustRanges = []netip.Prefix{netip.MustParsePrefix("44.0.0.0/8")} })
+	r.lock(t, one(ipA))
+	r.see(policy.IPv4, ipX)
+	r.expect(t, Blocked)
+}
+
+func TestLearningWithForbiddenAddressStaysClosed(t *testing.T) {
+	r := newRig(blockXA)
+	r.fw.open = true // nothing installed yet: traffic flows
+	r.see(policy.IPv4, ipX)
+	if r.e.State() != Learning || r.fw.open {
+		t.Fatal("gate must close while waiting")
+	}
+	if _, closed, _ := r.e.Summary(); !closed {
+		t.Fatal("summary must say closed")
+	}
+	if err := r.e.Lock(one(ipA), nil, r.e.Epoch(), false, true); err != nil {
+		t.Fatal(err)
+	}
+	r.expect(t, Armed)
+}
+
+func TestAutomaticLockRefusesUnknownCountry(t *testing.T) {
+	unknown := netip.MustParseAddr("46.1.2.3")
+	r := newRig(blockXA)
+	if r.e.Lock(one(unknown), nil, r.e.Epoch(), false, true) == nil {
+		t.Fatal("unknown country accepted without the user")
+	}
+	if err := r.e.Lock(one(unknown), nil, r.e.Epoch(), false, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTrustedAndBlockedRanges(t *testing.T) {
+	r := newRig(func(o *Options) {
+		o.Rules.TrustRanges = []netip.Prefix{netip.MustParsePrefix("9.9.9.0/24")}
+		o.Rules.BlockRanges = []netip.Prefix{netip.MustParsePrefix("5.6.99.0/24")}
+	})
+	r.lock(t, one(ipA))
+	r.see(policy.IPv4, ipB)
+	r.expect(t, Armed)
+	r.see(policy.IPv4, ipA2)
+	r.expect(t, Blocked)
+}
+
+func TestPrefixWidth(t *testing.T) {
+	r := newRig(func(o *Options) { o.Rules.PrefixBits = 16 })
+	r.lock(t, one(ipA))
+	r.see(policy.IPv4, ipA2)
+	r.expect(t, Armed)
+	r.see(policy.IPv4, ipA3)
+	r.expect(t, Blocked)
+}
+
+func TestFollowCountryAndNetwork(t *testing.T) {
+	r := newRig(func(o *Options) { o.Rules.Follow = policy.FollowCountry })
+	r.lock(t, one(ipA))
+	r.see(policy.IPv4, ipA2)
+	r.see(policy.IPv4, ipA3)
+	r.expect(t, Armed)
+	r.see(policy.IPv4, ipB)
+	r.expect(t, Blocked)
+
+	r = newRig(func(o *Options) { o.Rules.Follow = policy.FollowNetwork })
+	r.lock(t, one(ipA))
+	r.see(policy.IPv4, ipA2)
+	r.expect(t, Armed)
+	r.see(policy.IPv4, ipA3) // same country, different operator
+	r.expect(t, Blocked)
+
+	r = newRig(func(o *Options) { o.Rules.Follow = policy.FollowNetwork })
+	r.lock(t, one(ipA))
+	r.see(policy.IPv4, netip.MustParseAddr("46.1.2.3")) // unknown location
+	r.expect(t, Blocked)
+}
+
+func TestRuleChangeAppliesAtOnce(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	r.see(policy.IPv4, ipA)
+	opt := r.opt
+	opt.Rules.BlockCountries = []string{"DE"}
+	r.e.SetOptions(opt)
+	r.expect(t, Blocked)
+}
+
+func TestCovers(t *testing.T) {
+	r := newRig()
+	if r.e.Covers(one(ipA), one(ipA2)) {
+		t.Fatal("exact mode must require the same address")
+	}
+	r = newRig(func(o *Options) { o.Rules.Follow = policy.FollowNetwork })
+	if !r.e.Covers(one(ipA), one(ipA2)) || r.e.Covers(one(ipA), one(ipB)) {
+		t.Fatal("network mode")
+	}
+}
+
+func TestNetworkChangeClosesAtOnceAndResumesOnlyAfterProof(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	old := r.e.Epoch()
+	r.e.NetworkChange("x")
+	r.expect(t, Paused)
+	r.e.Observe(Observation{Channel: policy.IPv4, IP: ipA}, old) // stale proof
+	r.wait(2 * time.Second)
+	r.expect(t, Paused)
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Armed)
+}
+
+func TestSettlePeriod(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	r.e.NetworkChange("x")
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Paused)
+	r.wait(time.Second)
+	r.expect(t, Armed)
+}
+
+func TestSuspectPausesThenVerifies(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	before := r.e.Epoch()
+	r.e.Suspect("reset")
+	r.expect(t, Paused)
+	r.e.Observe(Observation{Channel: policy.IPv4, IP: ipA}, before) // started before the alarm
+	r.wait(time.Second)
+	r.expect(t, Paused)
+	if r.fw.kills != 0 {
+		t.Fatal("a suspicion alone must not reset connections")
+	}
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Armed)
+	r.e.Suspect("reset")
+	r.see(policy.IPv4, ipB)
+	r.expect(t, Blocked)
+}
+
+func TestSilenceFromFastDetectorsPauses(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	r.wait(8 * time.Second) // no fast detector yet: only max_unverified applies
+	r.expect(t, Armed)
+	r.see(policy.IPv4, ipA)
+	r.e.Pulse()
+	r.wait(2 * time.Second)
+	r.expect(t, Armed)
+	r.wait(2 * time.Second)
+	r.expect(t, Paused)
+	r.wait(time.Second)
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Armed)
+	r.wait(5 * time.Second) // detectors gone for good: no endless pausing
+	r.expect(t, Armed)
+}
+
+func TestUnverifiableCloses(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	r.wait(9 * time.Second)
+	r.expect(t, Armed)
+	r.wait(2 * time.Second)
+	r.expect(t, Paused)
+	r.wait(20 * time.Second)
+	r.expect(t, Paused)
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Armed)
+}
+
+func TestUDPChannel(t *testing.T) {
+	r := newRig()
+	r.lock(t, policy.Candidate{policy.IPv4: {ipA}, policy.UDP: {ipA}})
+	r.see(policy.UDP, ipA)
+	r.expect(t, Armed)
+	r.see(policy.UDP, ipB)
+	r.expect(t, Blocked)
+
+	// UDP never answered at approval: the TCP address is the reference
+	r = newRig()
+	r.lock(t, one(ipA))
+	r.see(policy.UDP, ipA)
+	r.expect(t, Armed)
+	r.see(policy.UDP, ipB)
+	r.expect(t, Blocked)
+
+	// a separate UDP exit that the user approved stays accepted, with a warning
+	r = newRig()
+	r.lock(t, policy.Candidate{policy.IPv4: {ipA}, policy.UDP: {ipB}})
+	r.see(policy.UDP, ipB)
+	r.expect(t, Armed)
+	if r.events[len(r.events)-1].Kind != EvWarning {
+		t.Fatal("no warning about the UDP address")
+	}
+	// UDP silence alone never pauses
+	r.feed(policy.IPv4, ipA, 30)
+	r.expect(t, Armed)
+}
+
+func TestUDPAnswersAloneDoNotReopen(t *testing.T) {
+	r := newRig()
+	r.lock(t, policy.Candidate{policy.IPv4: {ipA}, policy.UDP: {ipA}})
+	r.e.NetworkChange("x")
+	r.wait(time.Second)
+	r.see(policy.UDP, ipA)
+	r.expect(t, Paused)
+}
+
+func TestIPv6BlockedIsIgnored(t *testing.T) {
+	r := newRig(blockXA)
+	r.lock(t, one(ipA))
+	r.e.Observe(Observation{Channel: policy.IPv6, IP: netip.MustParseAddr("2a01:4f8::1"), Country: "XA"}, r.e.Epoch())
+	r.expect(t, Armed)
+}
+
+func TestEveryLockedFamilyMustVerify(t *testing.T) {
+	r := newRig(noResume)
+	v6 := netip.MustParseAddr("2a01:4f8:1:2::1")
+	r.lock(t, policy.Candidate{policy.IPv4: {ipA}, policy.IPv6: {v6}})
+	r.e.NetworkChange("x")
+	r.wait(time.Second)
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Paused)
+	r.see(policy.IPv6, netip.MustParseAddr("2a01:4f8:1:2:abcd::9")) // same /64
+	r.expect(t, Armed)
+	r.see(policy.IPv6, netip.MustParseAddr("2a01:4f8:1:3::1"))
+	r.expect(t, Blocked)
+}
+
+func TestStaleOrEmptyApprovalRejected(t *testing.T) {
+	r := newRig()
+	old := r.e.Epoch()
+	r.e.NetworkChange("x")
+	if r.e.Lock(one(ipA), nil, old, false, false) == nil {
+		t.Fatal("stale lock accepted")
+	}
+	if r.e.Lock(policy.Candidate{}, nil, r.e.Epoch(), false, false) == nil || r.fw.open {
+		t.Fatal("empty lock accepted")
+	}
+}
+
+func TestFirewallErrorNeverReportsProtected(t *testing.T) {
+	r := newRig()
+	r.fw.openErr = errors.New("no")
+	if r.e.Lock(one(ipA), nil, r.e.Epoch(), false, false) == nil {
+		t.Fatal("expected error")
+	}
+	r.expect(t, Learning)
+}
+
+func TestProxy(t *testing.T) {
+	r := newRig(noResume)
+	r.lock(t, policy.Candidate{policy.IPv4: {ipA}, policy.Proxy: {px}})
+	r.e.NetworkChange("x")
+	r.wait(time.Second)
+	r.see(policy.IPv4, ipA) // proxy cannot answer while closed
+	r.expect(t, Armed)
+	r.wait(5 * time.Second)
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Armed)
+	r.wait(2 * time.Second) // grace over without proxy proof
+	r.expect(t, Paused)
+	r.see(policy.IPv4, ipA)
+	r.see(policy.Proxy, ipB)
+	r.expect(t, Blocked)
+
+	r = newRig()
+	if err := r.e.Lock(one(ipA), nil, r.e.Epoch(), true, false); err != nil {
+		t.Fatal(err)
+	}
+	r.see(policy.Proxy, px)
+	r.see(policy.Proxy, ipB)
+	r.expect(t, Blocked)
+
+	r = newRig()
+	r.lock(t, one(ipA))
+	r.e.ProxyChange()
+	r.expect(t, Blocked)
+	r.feed(policy.IPv4, ipA, 20)
+	r.expect(t, Blocked)
+}
+
+func TestAdapterLock(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	r.e.NetworkChange("x")
+	r.fw.moved = true
+	r.wait(time.Second)
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Blocked)
+	r.feed(policy.IPv4, ipA, 10) // adapter still different
+	r.expect(t, Blocked)
+	r.fw.moved = false // the tunnel came back
+	r.feed(policy.IPv4, ipA, 3)
+	r.expect(t, Armed)
+}
+
+func TestHoldAndRelease(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	r.e.Hold("test", 15*time.Second)
+	r.e.NetworkChange("noise") // must not shorten the hold
+	r.wait(5 * time.Second)
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Paused)
+	r.e.Release()
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Armed)
+
+	r = newRig()
+	r.lock(t, one(ipA))
+	r.e.Hold("test", 15*time.Second)
+	r.expect(t, Paused)
+	r.e.Release()
+	r.expect(t, Armed)
+	r.wait(7 * time.Second) // no proof within the grace period
+	r.expect(t, Paused)
+}
+
+func TestRearm(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	n := r.fw.captures
+	r.e.Rearm()
+	if r.fw.captures != n+1 {
+		t.Fatal("adapter not re-read")
+	}
+	r.expect(t, Armed)
+}
+
+// A forbidden IPv6 address must not keep the connection down: IPv6 is blocked
+// for everyone else, only our own checks can see it.
+func TestBlockedIPv6DoesNotStopRecovery(t *testing.T) {
+	r := newRig(blockXA)
+	r.lock(t, one(ipA))
+	r.see(policy.IPv4, ipB)
+	r.expect(t, Blocked)
+	v6 := netip.MustParseAddr("2a01:4f8::1")
+	for range 6 {
+		r.e.Observe(Observation{Channel: policy.IPv6, IP: v6, Country: "XA"}, r.e.Epoch())
+		r.see(policy.IPv4, ipA)
+		r.wait(time.Second)
+	}
+	r.expect(t, Armed)
+}
+
+// Changing a setting while waiting closed must not make it look open.
+func TestSettingChangeWhileWaitingClosed(t *testing.T) {
+	r := newRig(blockXA)
+	r.see(policy.IPv4, ipX)
+	r.e.SetOptions(defaults())
+	if _, closed, _ := r.e.Summary(); !closed || r.fw.open {
+		t.Fatal("must still be closed")
+	}
+}
+
+// With a tunnel that cannot work while the gate is closed, a suspicion must not
+// close it: nothing could ever be verified again. A bad address still blocks.
+func TestSuspicionNeverTrapsAnUnverifiableTunnel(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	r.fw.trapped = true
+	if r.e.Suspect("reset") {
+		t.Fatal("paused")
+	}
+	r.expect(t, Armed)
+	r.see(policy.IPv4, ipA)
+	r.e.Pulse()
+	r.wait(5 * time.Second)
+	r.expect(t, Armed)
+	r.wait(6 * time.Second) // max_unverified still applies
+	r.expect(t, Paused)
+
+	r = newRig()
+	r.lock(t, one(ipA))
+	r.fw.trapped = true
+	r.see(policy.IPv4, ipB)
+	r.expect(t, Blocked)
+}
+
+func TestWaitingIsAnnouncedOnce(t *testing.T) {
+	r := newRig(blockXA)
+	r.e.CloseWhileLearning("checking")
+	for _, source := range []string{"a", "b", "c", "a"} {
+		r.e.Observe(Observation{Channel: policy.IPv4, IP: ipX, Source: source}, r.e.Epoch())
+	}
+	if len(r.events) != 1 || r.events[0].Kind != EvBlocked {
+		t.Fatal(r.events)
+	}
+}
+
+func TestAcceptedAddressesAreReported(t *testing.T) {
+	r := newRig(func(o *Options) { o.Rules.Follow = policy.FollowNetwork })
+	var got []netip.Addr
+	r.e.OnAccept = func(ip netip.Addr, loc policy.Location) {
+		if loc.Country != "DE" {
+			t.Error("no location", ip)
+		}
+		got = append(got, ip)
+	}
+	r.lock(t, one(ipA))
+	r.see(policy.IPv4, ipA2) // a rotation accepted by the follow mode
+	r.see(policy.IPv4, ipB)  // refused: not reported
+	if len(got) != 2 || got[0] != ipA || got[1] != ipA2 {
+		t.Fatal(got)
+	}
+}
+
+func TestRevoke(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	if !r.e.Approved(ipA) || r.e.Approved(ipB) {
+		t.Fatal("approved")
+	}
+	r.e.Revoke(ipB)
+	r.expect(t, Armed)
+	r.e.Revoke(ipA) // the address in use
+	r.expect(t, Blocked)
+	r.feed(policy.IPv4, ipA, 20)
+	r.expect(t, Blocked)
+	s := r.e.Snapshot()
+	if !s.Closed || s.State != Blocked || s.IP != ipA || s.Location.Country != "DE" {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// A burst of network events while paused must not rewrite the closed gate again
+// and again: each rewrite can wait seconds for another program's firewall work.
+func TestClosedGateIsNotRewritten(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	for range 5 {
+		r.e.NetworkChange("adapter")
+		r.wait(time.Second)
+	}
+	r.expect(t, Paused)
+	if r.fw.closes != 1 {
+		t.Fatal("closed", r.fw.closes, "times")
+	}
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Armed)
+	r.e.NetworkChange("adapter")
+	if r.fw.closes != 2 {
+		t.Fatal("a reopened gate must be closed again")
+	}
+}
+
+// While protection is being removed nothing may touch the firewall again.
+func TestStoppedEngineLeavesTheFirewallAlone(t *testing.T) {
+	r := newRig()
+	r.lock(t, one(ipA))
+	r.e.SetStopped(true)
+	opens, closes, kills := r.fw.opens, r.fw.closes, r.fw.kills
+	r.e.NetworkChange("filters removed")
+	r.see(policy.IPv4, ipA)
+	r.wait(time.Second)
+	r.see(policy.IPv4, ipA)
+	r.see(policy.IPv4, ipB)
+	r.e.ManualBlock()
+	if r.fw.opens != opens || r.fw.closes != closes || r.fw.kills != kills {
+		t.Fatal("firewall touched", r.fw.opens-opens, r.fw.closes-closes, r.fw.kills-kills)
+	}
+	r.e.SetStopped(false) // removal failed: protection goes on
+	r.e.ManualBlock()
+	if r.fw.closes == closes {
+		t.Fatal("not closed after the removal failed")
+	}
+}

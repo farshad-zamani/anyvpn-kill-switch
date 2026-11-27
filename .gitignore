@@ -1,0 +1,20 @@
+# build output
+*.exe
+*.syso
+*.gen.rc
+dist/
+
+# runtime files written next to the program
+anyvpn.ini
+anyvpn.log
+anyvpn.log.old
+anyvpn-crash.log
+anyvpn-history.json
+*.tmp
+*.old
+
+# secrets: the release signing key never belongs in the repository
+*.key
+
+# local only
+backup/

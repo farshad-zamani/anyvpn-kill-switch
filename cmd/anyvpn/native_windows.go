@@ -1,0 +1,461 @@
+package main
+
+/*
+#cgo CFLAGS: -D_WIN32_WINNT=0x0A00
+#cgo LDFLAGS: -static -lfwpuclnt -liphlpapi -lws2_32 -ladvapi32 -lshell32 -luser32 -lgdi32 -lcomctl32 -lrpcrt4 -lole32
+#include <stdlib.h>
+#include "native.h"
+*/
+import "C"
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"unsafe"
+
+	"anyvpn/internal/config"
+)
+
+func wstr(s string) *C.wchar_t {
+	p, err := syscall.UTF16PtrFromString(strings.ReplaceAll(s, "\x00", ""))
+	if err != nil {
+		p, _ = syscall.UTF16PtrFromString("?")
+	}
+	return (*C.wchar_t)(unsafe.Pointer(p))
+}
+
+// wlist builds a C array of wide strings (allocated in C memory).
+func wlist(items []string) (**C.wchar_t, func()) {
+	if len(items) == 0 {
+		return nil, func() {}
+	}
+	size := unsafe.Sizeof(uintptr(0))
+	arr := C.malloc(C.size_t(uintptr(len(items)) * size))
+	slots := unsafe.Slice((**C.wchar_t)(arr), len(items))
+	for i, s := range items {
+		u, err := syscall.UTF16FromString(s)
+		if err != nil {
+			u = []uint16{0}
+		}
+		m := C.malloc(C.size_t(len(u) * 2))
+		copy(unsafe.Slice((*uint16)(m), len(u)), u)
+		slots[i] = (*C.wchar_t)(m)
+	}
+	return (**C.wchar_t)(arr), func() {
+		for _, p := range slots {
+			C.free(unsafe.Pointer(p))
+		}
+		C.free(arr)
+	}
+}
+
+func wfErr(code C.uint32_t) error {
+	if code == 0 {
+		return nil
+	}
+	return fmt.Errorf("Windows error 0x%08X", uint32(code))
+}
+
+// cText calls a C function that fills a buffer with a NUL terminated string.
+func cText(size int, fill func(*C.char, C.int)) string {
+	buf := make([]byte, size)
+	fill((*C.char)(unsafe.Pointer(&buf[0])), C.int(len(buf)))
+	s := string(buf)
+	if i := strings.IndexByte(s, 0); i >= 0 {
+		s = s[:i]
+	}
+	return s
+}
+
+func lines(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == '\n' })
+}
+
+type adapter struct {
+	luid     uint64
+	ifType   uint32
+	hardware bool
+	name     string
+}
+
+var instanceSuffix = regexp.MustCompile(` #\d+$`)
+
+// family is the driver name without Windows' instance number.
+func (a adapter) family() string { return instanceSuffix.ReplaceAllString(a.name, "") }
+
+// tunnel reports whether a is a VPN tunnel adapter on this computer.
+func (a adapter) tunnel() bool {
+	const ifTypePropVirtual, ifTypeTunnel = 53, 131
+	return !a.hardware && (a.ifType == ifTypePropVirtual || a.ifType == ifTypeTunnel)
+}
+
+// userTunnel reports whether a is a VPN tunnel whose encrypted traffic is sent
+// by an ordinary program, which can be allowed while everything else is locked
+// to the tunnel.
+func (a adapter) userTunnel() bool {
+	if !a.tunnel() {
+		return false
+	}
+	// These send their encrypted traffic from inside the kernel; locking would cut it.
+	low := strings.ToLower(a.name)
+	for _, k := range []string{"wireguard", "data channel offload", "wan miniport"} {
+		if strings.Contains(low, k) {
+			return false
+		}
+	}
+	return true
+}
+
+func bestAdapters() []adapter {
+	var luids [4]C.uint64_t
+	n := int(C.net_best_luids(&luids[0], 4))
+	var out []adapter
+	for i := 0; i < n; i++ {
+		a := adapter{luid: uint64(luids[i])}
+		var ifType C.uint32_t
+		var hw C.int
+		a.name = cText(512, func(p *C.char, size C.int) {
+			if C.net_adapter(luids[i], &ifType, &hw, p, size) == 0 {
+				hw = 1 // unknown: never treat it as a tunnel
+			}
+		})
+		a.ifType, a.hardware = uint32(ifType), hw != 0
+		out = append(out, a)
+	}
+	return out
+}
+
+// winFirewall implements engine.Firewall on top of the Windows Filtering Platform.
+type winFirewall struct {
+	mu       sync.Mutex
+	mode     string // config.Lock*
+	allowLan bool
+	allow    []string
+	locked   []adapter // not empty: the adapter lock is on
+	why      string    // why the adapter lock is off
+	broken   bool      // the basic permits could not be restored yet
+	log      func(string, ...any)
+}
+
+// autoLock decides whether locking to the tunnel would leave the VPN client able
+// to reach its server.
+func (f *winFirewall) autoLock(now []adapter) string {
+	if len(now) == 0 {
+		return "no active network adapter"
+	}
+	for _, a := range now {
+		if !a.userTunnel() {
+			return "the Internet does not go through a lockable VPN tunnel on this PC"
+		}
+	}
+	return f.vpnNotAllowed()
+}
+
+// vpnNotAllowed returns "" if the VPN program behind the tunnel seems to be
+// allowed, otherwise why not.
+func (f *winFirewall) vpnNotAllowed() string {
+	if len(f.allow) == 0 {
+		return "your VPN program is not allowed yet (type: allow pick)"
+	}
+	allowed := func(path string) bool {
+		return slices.ContainsFunc(f.allow, func(a string) bool { return strings.EqualFold(a, path) })
+	}
+	if outside := bypassers(); len(outside) > 0 {
+		if !slices.ContainsFunc(outside, allowed) {
+			return "a program that is not allowed connects outside the tunnel, probably the VPN itself"
+		}
+	} else if !slices.ContainsFunc(networkPrograms(), allowed) {
+		return "no allowed program is running"
+	}
+	return ""
+}
+
+// CanVerifyClosed is false when the Internet goes through a tunnel on this PC
+// that the closed gate would cut off from its server.
+func (f *winFirewall) CanVerifyClosed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, a := range bestAdapters() {
+		if a.tunnel() && (!a.userTunnel() || f.vpnNotAllowed() != "") {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *winFirewall) Capture() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.locked, f.why = nil, ""
+	now := bestAdapters()
+	switch f.mode {
+	case config.LockOff:
+		f.why = "turned off"
+	case config.LockAlways:
+		f.locked = now
+	default:
+		if f.why = f.autoLock(now); f.why == "" {
+			f.locked = now
+		}
+	}
+}
+
+func (f *winFirewall) InterfacesMoved() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.locked) == 0 {
+		return false
+	}
+	now := bestAdapters()
+	if len(now) == 0 {
+		return true
+	}
+	for _, a := range now {
+		if slices.ContainsFunc(f.locked, func(l adapter) bool { return l.luid == a.luid }) {
+			continue
+		}
+		// A VPN that reconnects may create its adapter again under a new ID.
+		i := slices.IndexFunc(f.locked, func(l adapter) bool { return l.family() != "" && l.family() == a.family() })
+		if i < 0 {
+			return true
+		}
+		f.locked[i] = a
+	}
+	return false
+}
+
+func (f *winFirewall) Open(ipv6 bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mode == config.LockAlways && len(f.locked) == 0 {
+		if f.locked = bestAdapters(); len(f.locked) == 0 {
+			return errors.New("adapter lock: no active network adapter found")
+		}
+	}
+	var ids []C.uint64_t
+	for _, a := range f.locked {
+		ids = append(ids, C.uint64_t(a.luid))
+	}
+	var p *C.uint64_t
+	if len(ids) > 0 {
+		p = &ids[0]
+	}
+	v6 := C.int(0)
+	if ipv6 {
+		v6 = 1
+	}
+	return wfErr(C.wf_open(v6, p, C.int(len(ids))))
+}
+
+func (f *winFirewall) Close() error {
+	if err := wfErr(C.wf_close()); err != nil {
+		// Could not remove the gate cleanly: drop every permit, then restore the basic ones.
+		C.wf_fail_closed()
+		if e2 := f.applyBase(); e2 != nil {
+			f.log("restoring base filters (will retry): %v", e2)
+			f.setBroken(true)
+		}
+		return err
+	}
+	return nil
+}
+
+func (f *winFirewall) setBroken(v bool) {
+	f.mu.Lock()
+	f.broken = v
+	f.mu.Unlock()
+}
+
+// Repair restores the basic permits if that failed earlier. Without them this
+// program could not check the address and would never reopen the Internet.
+func (f *winFirewall) Repair() {
+	f.mu.Lock()
+	broken := f.broken
+	f.mu.Unlock()
+	if broken && f.applyBase() == nil {
+		f.setBroken(false)
+		f.log("base filters restored")
+	}
+}
+
+func (f *winFirewall) KillConnections() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	arr, free := wlist(f.allow)
+	defer free()
+	lan := C.int(0)
+	if f.allowLan {
+		lan = 1
+	}
+	C.wf_kill_tcp(arr, C.int(len(f.allow)), lan)
+}
+
+// SetLock changes the adapter lock mode. An existing lock is released at once;
+// a new one is taken at the next Capture.
+func (f *winFirewall) SetLock(mode string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mode, f.locked, f.why = mode, nil, ""
+	if mode == config.LockOff {
+		f.why = "turned off"
+	}
+}
+
+// LockStatus describes the adapter lock for the status screen.
+func (f *winFirewall) LockStatus() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.locked) == 0 {
+		why := f.why
+		if why == "" {
+			why = "decided when an address is approved"
+		}
+		return "off: " + why
+	}
+	var names []string
+	for _, a := range f.locked {
+		if !slices.Contains(names, a.name) {
+			names = append(names, a.name)
+		}
+	}
+	return "ON: traffic may only use " + strings.Join(names, " and ")
+}
+
+func (f *winFirewall) SetAllow(apps []string) error {
+	f.mu.Lock()
+	f.allow = slices.Clone(apps)
+	f.mu.Unlock()
+	return f.applyBase()
+}
+
+func (f *winFirewall) applyBase() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	arr, free := wlist(f.allow)
+	defer free()
+	lan := C.int(0)
+	if f.allowLan {
+		lan = 1
+	}
+	var bad C.int
+	if err := wfErr(C.wf_set_base(arr, C.int(len(f.allow)), lan, &bad)); err != nil {
+		return err
+	}
+	if bad > 0 {
+		f.log("%d allowed program path(s) not found; they are NOT permitted", int(bad))
+	}
+	return nil
+}
+
+func netFingerprint() (string, bool) {
+	buf := make([]byte, 128*1024)
+	n := int(C.net_fingerprint((*C.char)(unsafe.Pointer(&buf[0])), C.int(len(buf))))
+	if n < 0 {
+		return "", false
+	}
+	l := strings.Split(string(buf[:n]), "\n")
+	slices.Sort(l)
+	return strings.Join(l, "\n"), true
+}
+
+// systemProxy returns the raw Windows proxy settings.
+func systemProxy() (enabled bool, server, pac string) {
+	s := cText(8192, func(p *C.char, n C.int) { C.net_proxy(p, n) })
+	parts := strings.SplitN(s, "\n", 3)
+	for len(parts) < 3 {
+		parts = append(parts, "")
+	}
+	return parts[0] == "1", parts[1], parts[2]
+}
+
+func programList(s string) []string {
+	var out []string
+	for _, p := range lines(s) {
+		low := strings.ToLower(p)
+		// svchost carries Windows DNS and many services: allowing it would open a hole.
+		if strings.HasSuffix(low, `\svchost.exe`) || strings.HasSuffix(low, `\AnyVPNKillSwitch.exe`) {
+			continue
+		}
+		out = append(out, p)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// programsMu serialises the two C functions below, which use static buffers.
+var programsMu sync.Mutex
+
+// networkPrograms lists programs that currently own network sockets.
+func networkPrograms() []string {
+	programsMu.Lock()
+	defer programsMu.Unlock()
+	return programList(cText(32*1024, func(p *C.char, n C.int) { C.net_programs(p, n) }))
+}
+
+// bypassers lists programs whose connections skip the tunnel adapter.
+func bypassers() []string {
+	programsMu.Lock()
+	defer programsMu.Unlock()
+	return programList(cText(16*1024, func(p *C.char, n C.int) { C.net_bypassers(p, n) }))
+}
+
+// dnsServers lists the DNS servers of the adapters that are up.
+func dnsServers() []netip.Addr {
+	var out []netip.Addr
+	for _, l := range lines(cText(4096, func(p *C.char, n C.int) { C.net_dns_servers(p, n) })) {
+		if a, err := netip.ParseAddr(l); err == nil && !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func trayBalloon(title, text string, warn bool) {
+	w := C.int(0)
+	if warn {
+		w = 1
+	}
+	C.tray_balloon(wstr(title), wstr(text), w)
+}
+
+func msgBox(text, title string, yesNo bool) bool {
+	y := C.int(0)
+	if yesNo {
+		y = 1
+	}
+	return C.sys_msgbox(wstr(text), wstr(title), y) != 0
+}
+
+func spawn(cmdline string, newConsole bool) error {
+	n := C.int(0)
+	if newConsole {
+		n = 1
+	}
+	return wfErr(C.sys_spawn(wstr(cmdline), n))
+}
+
+// openURL opens a web page in the user's browser.
+func openURL(url string) { C.sys_open(wstr(url)) }
+
+// useConsole gives this window-less program a console to talk through.
+func useConsole(newWindow bool) {
+	n := C.int(0)
+	if newWindow {
+		n = 1
+	}
+	C.sys_console(n)
+	if h, err := syscall.GetStdHandle(syscall.STD_OUTPUT_HANDLE); err == nil && h != 0 {
+		os.Stdout = os.NewFile(uintptr(h), "stdout")
+		os.Stderr = os.Stdout
+	}
+	if h, err := syscall.GetStdHandle(syscall.STD_INPUT_HANDLE); err == nil && h != 0 {
+		os.Stdin = os.NewFile(uintptr(h), "stdin")
+	}
+}

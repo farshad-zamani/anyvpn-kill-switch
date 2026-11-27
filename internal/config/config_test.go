@@ -1,0 +1,65 @@
+package config
+
+import (
+	"net/netip"
+	"strings"
+	"testing"
+
+	"anyvpn/internal/policy"
+)
+
+func TestDefaultsRoundTrip(t *testing.T) {
+	c, w := Parse("\ufeff" + Default().Render())
+	if len(w) != 0 {
+		t.Fatal(w)
+	}
+	if c.Interval != Default().Interval || len(c.Services4) != 6 || len(c.Sentinels) != 4 || c.LockAdapter != LockAuto || !c.Tripwire {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestPolicyRoundTrip(t *testing.T) {
+	c := Default()
+	c.Follow = policy.FollowNetwork
+	c.BlockCountry = []string{"XA", "XB"}
+	c.TrustRanges = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+	c.BlockRanges = []netip.Prefix{netip.MustParsePrefix("198.51.100.7/32")}
+	c.AutoResume = false
+	c.Allow = []string{`C:\Program Files\Some VPN\vpn.exe`}
+	got, w := Parse(c.Render())
+	if len(w) != 0 {
+		t.Fatal(w)
+	}
+	if got.Follow != c.Follow || strings.Join(got.BlockCountry, ",") != "XA,XB" || got.TrustRanges[0] != c.TrustRanges[0] ||
+		got.BlockRanges[0] != c.BlockRanges[0] || got.AutoResume || got.Allow[0] != c.Allow[0] {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestBadValuesAreReported(t *testing.T) {
+	c, w := Parse("interval=0\nallow = \"C:\\a b\\v.exe\"\nallow_lan=yes\nblock_country = uk, Germany\ntrust_range = 1.0.0.0/2\nfollow=city")
+	if len(w) != 5 {
+		t.Fatal(w)
+	}
+	if c.Allow[0] != `C:\a b\v.exe` || len(c.BlockCountry) != 1 || c.BlockCountry[0] != "GB" || len(c.TrustRanges) != 0 {
+		t.Fatal(c.Allow, c.BlockCountry, c.TrustRanges)
+	}
+}
+
+func TestParseRange(t *testing.T) {
+	for in, want := range map[string]string{
+		"203.0.113.9":    "203.0.113.9/32",
+		"203.0.113.9/24": "203.0.113.0/24",
+		"2001:db8::/32":  "2001:db8::/32",
+	} {
+		p, err := ParseRange(in)
+		if err != nil || p.String() != want {
+			t.Error(in, p, err)
+		}
+	}
+	for _, bad := range []string{"", "x", "0.0.0.0/0", "1.2.3.4/33", "::ffff:1.2.3.4/120"} {
+		if _, err := ParseRange(bad); err == nil {
+			t.Error("accepted", bad)
+		}
+	}
+}
