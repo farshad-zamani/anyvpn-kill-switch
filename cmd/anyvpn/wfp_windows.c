@@ -2,6 +2,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <iphlpapi.h>
+#include <rpc.h>
 #include <initguid.h>
 #include <fwpmu.h>
 #include <string.h>
@@ -695,4 +696,115 @@ void wf_kill_remote(const uint32_t *ips, int n) {
         }
     }
     free(t);
+}
+
+/* ------------------------------------------------------------------------
+   Addresses of blocked sites. A browser keeps connections it already has (also
+   QUIC) and remembers addresses, so blocking names alone is not enough. These
+   filters live in a dynamic session of their own that is replaced as a whole;
+   Windows removes them when this process ends. Callers serialise.
+   ------------------------------------------------------------------------ */
+static HANDLE hSites;
+
+static DWORD cut_filter(HANDLE h, const GUID *sublayer, const GUID *layer, int permit, UINT8 weight,
+                        FWPM_FILTER_CONDITION0 *cond, UINT32 ncond) {
+    FWPM_FILTER0 f;
+    memset(&f, 0, sizeof f);
+    f.displayData.name = permit ? L"AnyVPN protected site exception" : L"AnyVPN protected site block";
+    f.layerKey = *layer;
+    f.subLayerKey = *sublayer;
+    f.weight.type = FWP_UINT8;
+    f.weight.uint8 = weight;
+    f.numFilterConditions = ncond;
+    f.filterCondition = cond;
+    f.action.type = permit ? FWP_ACTION_PERMIT : FWP_ACTION_BLOCK;
+    if (!permit) f.flags = F_FILTER_CLEAR_ACTION;
+    return FwpmFilterAdd0(h, &f, NULL, NULL);
+}
+
+static DWORD add_cut(HANDLE h, const uint32_t *v4, int n4, const uint8_t *v6, int n6,
+                     const wchar_t **exempt, int nexempt, const wchar_t **quic, int nquic) {
+    static wchar_t me[32768];
+    GUID key;
+    FWPM_SUBLAYER0 s;
+    FWPM_FILTER_CONDITION0 c[3];
+    const GUID *connect[2] = {&L_CONNECT4, &L_CONNECT6};
+    DWORD e;
+
+    UuidCreate(&key);
+    memset(&s, 0, sizeof s);
+    s.subLayerKey = key;
+    s.displayData.name = L"AnyVPN Kill Switch protected sites";
+    s.weight = 0xFFFD;
+    e = FwpmSubLayerAdd0(h, &s, NULL);
+    if (e) return e;
+
+    /* this program (its checks may use the same servers) and the VPN programs */
+    if (!GetModuleFileNameW(NULL, me, 32768)) return GetLastError();
+    for (int a = -1; a < nexempt; a++) {
+        FWP_BYTE_BLOB *blob = NULL;
+        if (FwpmGetAppIdFromFileName0(a < 0 ? me : exempt[a], &blob) != ERROR_SUCCESS) continue;
+        memset(c, 0, sizeof c);
+        c[0].fieldKey = C_APP_ID; c[0].matchType = FWP_MATCH_EQUAL;
+        c[0].conditionValue.type = FWP_BYTE_BLOB_TYPE; c[0].conditionValue.byteBlob = blob;
+        for (int i = 0; i < 2 && !e; i++) e = cut_filter(h, &key, connect[i], 1, 10, c, 1);
+        FwpmFreeMemory0((void **)&blob);
+        if (e) return e;
+    }
+    for (int i = 0; i < n4; i++) {
+        memset(c, 0, sizeof c);
+        c[0].fieldKey = C_REMOTE_ADDR; c[0].matchType = FWP_MATCH_EQUAL;
+        c[0].conditionValue.type = FWP_UINT32; c[0].conditionValue.uint32 = v4[i];
+        e = cut_filter(h, &key, &L_CONNECT4, 0, 5, c, 1);
+        if (e) return e;
+    }
+    for (int i = 0; i < n6; i++) {
+        FWP_BYTE_ARRAY16 address;
+        memcpy(address.byteArray16, v6 + 16 * i, 16);
+        memset(c, 0, sizeof c);
+        c[0].fieldKey = C_REMOTE_ADDR; c[0].matchType = FWP_MATCH_EQUAL;
+        c[0].conditionValue.type = FWP_BYTE_ARRAY16_TYPE; c[0].conditionValue.byteArray16 = &address;
+        e = cut_filter(h, &key, &L_CONNECT6, 0, 5, c, 1);
+        if (e) return e;
+    }
+    /* QUIC of the browsers only: other programs, a VPN tunnel among them, may
+       use the same port */
+    for (int a = 0; a < nquic; a++) {
+        FWP_BYTE_BLOB *blob = NULL;
+        if (FwpmGetAppIdFromFileName0(quic[a], &blob) != ERROR_SUCCESS) continue;
+        memset(c, 0, sizeof c);
+        c[0].fieldKey = C_APP_ID; c[0].matchType = FWP_MATCH_EQUAL;
+        c[0].conditionValue.type = FWP_BYTE_BLOB_TYPE; c[0].conditionValue.byteBlob = blob;
+        cond_u8(&c[1], &C_PROTOCOL, IPPROTO_UDP);
+        cond_u16(&c[2], &C_REMOTE_PORT, 443);
+        for (int i = 0; i < 2 && !e; i++) e = cut_filter(h, &key, connect[i], 0, 5, c, 3);
+        FwpmFreeMemory0((void **)&blob);
+        if (e) return e;
+    }
+    return 0;
+}
+
+/* v4 holds addresses in host byte order, v6 16 bytes each. UDP port 443 is also
+   closed for the programs in quic. With nothing to block the filters are
+   removed. */
+uint32_t wf_site_cut(const uint32_t *v4, int n4, const uint8_t *v6, int n6,
+                     const wchar_t **exempt, int nexempt, const wchar_t **quic, int nquic) {
+    HANDLE h = NULL;
+    if (n4 > 0 || n6 > 0 || nquic > 0) {
+        DWORD e = open_engine(&h, 1);
+        if (e) return e;
+        e = FwpmTransactionBegin0(h, 0);
+        if (!e) {
+            e = add_cut(h, v4, n4, v6, n6, exempt, nexempt, quic, nquic);
+            if (!e) e = FwpmTransactionCommit0(h);
+            if (e) FwpmTransactionAbort0(h);
+        }
+        if (e) {
+            FwpmEngineClose0(h);
+            return e; /* the previous filters stay */
+        }
+    }
+    if (hSites) FwpmEngineClose0(hSites); /* only now: no gap in between */
+    hSites = h;
+    return 0;
 }

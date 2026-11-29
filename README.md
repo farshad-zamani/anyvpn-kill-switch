@@ -73,6 +73,15 @@ The icon in the tray, the title bar and the task bar shows the state at a glance
 
 ![Tray icon states: green protected, red blocked, yellow checking, grey off](docs/tray-icon-states.png)
 
+## What's new in 1.2.1
+
+- **Any website can be protected**, `google.com` included, however you write it.
+- **Enter** in the website box adds the site.
+- **Blocked websites stay closed in open browsers too:** their addresses are
+  blocked, not only their names.
+- **Updated programs stay protected:** the new copy is blocked too, and you are
+  asked for the new location of a protected program that cannot be found.
+
 ## What's new in 1.2.0
 
 - **Setup program**: install and update by running the new setup; settings stay.
@@ -165,25 +174,40 @@ blocked, and the app tells you why when it sees the program running:
 - Windows was restarted.
 
 The blocks are *persistent* Windows firewall filters: they stay until you remove
-the program from the list, uninstall, or run `AnyVPNKillSwitch unlock`. If a
-program updates itself into a new folder, add it again. Do not add your VPN or
-proxy program here: it could then never connect. A program listed here cannot
-also be in the **VPN program** list.
+the program from the list, uninstall, or run `AnyVPNKillSwitch unlock`. Do not
+add your VPN or proxy program here: it could then never connect. A program listed
+here cannot also be in the **VPN program** list.
+
+**Updated or moved programs.** Many programs install each new version into a new
+folder. While the kill switch runs, it finds such a new version and protects it
+too. If a protected program cannot be found at all, you are told and asked to
+choose its new location, and the list marks it **not found**. While the kill
+switch is not running, a new version is not noticed: turn on **Start with
+Windows**.
 
 What this does not cover: name lookups are made by Windows itself, and helper
 programs or services of a program have their own files, so add them too.
 
 ## Websites open only while protected
 
-Add a domain under **Sites only while protected**; a pasted address such as
-`https://www.example.com/page` works too. **One entry is enough for the whole
-site: the domain and every subdomain** (`www.example.com`, `app.example.com`,
+Type the website under **Sites only while protected** and press **Enter** or
+**Add site**. Write it any way you like: `google.com`, `www.google.com`, a full
+link such as `https://www.google.com/search?q=x`, just `google`, several sites
+at once, or an international domain. For an address inside a site, such as
+`mail.google.com`, you are asked whether you mean the whole site or only that
+part. **One entry is enough for the whole site: the domain and every subdomain** (`www.example.com`, `app.example.com`,
 `anything.example.com`) open only while protection is on and shows
 **Protected**. Otherwise, also while the program is closed, they do not open, and
 the app tells you why when something on this PC asks for one.
 
 How it works, without a browser extension:
 
+- the addresses of the site (IPv4 and IPv6) are blocked in the Windows firewall,
+  so that connections a browser already has, also over QUIC, end at once and an
+  address it still remembers does not work. For the first two minutes browsers
+  also lose UDP port 443 (QUIC), and for ten minutes addresses shared with many
+  other sites (large content networks) are included; your VPN programs are never
+  affected;
 - the domain and its usual names point to this computer in the Windows hosts
   file;
 - a Windows name resolution rule covers every other subdomain;
@@ -204,11 +228,15 @@ Good to know:
 - A browser extension or program with its own VPN or proxy resolves names at the
   other end and is not covered. Tor Browser is not covered.
 - In other browsers, leave their own secure DNS turned off.
-- A page that is already open may keep its connection until you close it.
+- A page that is already open stays on screen, and a page your browser saved
+  may still be shown, but nothing new is loaded from the site.
+- While a site is blocked, other sites served from the same addresses (for
+  example other Google services when you protect `google.com`) may not load.
 - If a web server on this PC (IIS, Apache) uses ports 80 and 443, a blocked site
   shows that server's page or a certificate warning. It still does not open.
-- A domain the address checks need (for example `google.com`) cannot be added;
-  add a more specific name such as `mail.google.com`.
+- Websites are given by name; a bare IP address cannot be protected.
+- Programs use some well known sites in the background, so while such a site is
+  blocked you may see its notice without visiting it (at most once in 5 minutes).
 - A security program that protects the hosts file may prevent the block; the
   window shows a warning then.
 - After a power cut while protected, sites are blocked again when the program
@@ -394,7 +422,9 @@ There is no server of its own and no telemetry. To learn your address the
 program contacts public services: Cloudflare (`1.1.1.1`, `cloudflare.com`),
 ipify, icanhazip, Amazon `checkip`, ifconfig.me, Google (`gstatic.com`,
 `google.com`) and public STUN servers, and it resolves their names through your
-DNS servers. These services see your public address, including while other
+DNS servers (asked directly, so that your protected sites cannot get in the way;
+`1.1.1.1` and `8.8.8.8` only if none of yours answers). These services see your
+public address, including while other
 programs are blocked. The update check contacts `api.github.com`, only while
 protected. All of this can be changed or turned off in `anyvpn.ini`. Country
 lookups are done offline. The accepted addresses stay on your PC in

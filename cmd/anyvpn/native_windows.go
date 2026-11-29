@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -680,4 +681,17 @@ func browsePrograms() []string {
 		return nil
 	}
 	return lines(wideString((*C.wchar_t)(buf)))
+}
+
+// chooseProgram shows a file chooser starting in dir; "" if cancelled.
+func chooseProgram(title, dir string) string {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	const size = 32768
+	buf := C.malloc(size * 2)
+	defer C.free(buf)
+	if C.sys_choose_program(wstr(title), wstr(dir), (*C.wchar_t)(buf), size) == 0 {
+		return ""
+	}
+	return wideString((*C.wchar_t)(buf))
 }

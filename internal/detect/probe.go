@@ -259,14 +259,22 @@ func (p *Prober) Lookup(ctx context.Context, network, host string) ([]netip.Addr
 	return fresh, err
 }
 
-// resolvers returns every way of resolving a name that may work right now.
-// No single one is reliable here: the Windows resolver cannot send queries while
-// the gate is closed, and VPNs commonly drop queries that do not go to their own
-// DNS server.
-func (p *Prober) resolvers() []*net.Resolver {
-	out := []*net.Resolver{
-		net.DefaultResolver, // Windows itself: knows what the VPN set up
-		{PreferGo: true},    // queries sent by this process, permitted while blocked
+// publicDNS is asked only when no resolver of this computer gave an answer.
+var publicDNS = []string{"1.1.1.1:53", "8.8.8.8:53"}
+
+type lookup func(ctx context.Context) ([]netip.Addr, error)
+
+// lookups returns every way of resolving a name that may work right now. No
+// single one is reliable here: the Windows resolver cannot send queries while the
+// gate is closed, VPNs commonly drop queries that do not go to their own DNS
+// server, and a protected site is pointed nowhere for ordinary lookups.
+func (p *Prober) lookups(network, host string) []lookup {
+	with := func(r *net.Resolver) lookup {
+		return func(ctx context.Context) ([]netip.Addr, error) { return r.LookupNetIP(ctx, network, host) }
+	}
+	out := []lookup{
+		with(net.DefaultResolver),           // Windows itself: knows what the VPN set up
+		with(&net.Resolver{PreferGo: true}), // queries sent by this process, permitted while blocked
 	}
 	if p.Servers == nil {
 		return out
@@ -276,46 +284,93 @@ func (p *Prober) resolvers() []*net.Resolver {
 			break
 		}
 		addr := net.JoinHostPort(server.String(), "53")
-		out = append(out, &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		out = append(out, with(&net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, network, addr)
-		}})
+		}}), func(ctx context.Context) ([]netip.Addr, error) { return askDNS(ctx, addr, network, host) })
 	}
 	return out
 }
 
-// resolve asks all resolvers at once and takes the first usable answer.
-func (p *Prober) resolve(ctx context.Context, key, network, host string) ([]netip.Addr, error) {
+// first runs the lookups at once and takes the first usable answer. Private and
+// loopback answers (filtering pages, a blocked site) are not usable.
+func first(ctx context.Context, host string, list []lookup) ([]netip.Addr, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 	type answer struct {
 		ips []netip.Addr
 		err error
 	}
-	list := p.resolvers()
 	ch := make(chan answer, len(list))
-	for _, r := range list {
-		go func(r *net.Resolver) {
-			ips, err := r.LookupNetIP(ctx, network, host)
+	for _, l := range list {
+		go func(l lookup) {
+			ips, err := l(ctx)
 			ips = slices.DeleteFunc(ips, func(a netip.Addr) bool { return !Public(a.Unmap()) })
 			if err == nil && len(ips) == 0 {
 				err = errors.New("no public addresses for " + host)
 			}
 			ch <- answer{ips, err}
-		}(r)
+		}(l)
 	}
 	var last error
 	for range list {
 		a := <-ch
 		if a.err == nil {
-			p.mu.Lock()
-			p.dns[key] = &dnsEntry{ips: a.ips, at: time.Now()}
-			p.mu.Unlock()
 			return a.ips, nil
 		}
 		last = a.err
 	}
 	return nil, last
+}
+
+// Addresses asks every resolver for the current addresses of host, IPv4 and
+// IPv6, past the hosts file and the cache. Servers answer with different
+// addresses, so all of them are returned.
+func (p *Prober) Addresses(ctx context.Context, host string) []netip.Addr {
+	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var out []netip.Addr
+	for _, network := range []string{"ip4", "ip6"} {
+		for _, l := range p.lookups(network, host) {
+			wg.Add(1)
+			go func(l lookup) {
+				defer wg.Done()
+				ips, _ := l(ctx)
+				mu.Lock()
+				defer mu.Unlock()
+				for _, a := range ips {
+					if a = a.Unmap(); Public(a) && !slices.Contains(out, a) {
+						out = append(out, a)
+					}
+				}
+			}(l)
+		}
+	}
+	wg.Wait()
+	return out
+}
+
+// resolve finds the addresses of host and remembers them.
+func (p *Prober) resolve(ctx context.Context, key, network, host string) ([]netip.Addr, error) {
+	ips, err := first(ctx, host, p.lookups(network, host))
+	if err != nil && ctx.Err() == nil {
+		var fallback []lookup
+		for _, server := range publicDNS {
+			fallback = append(fallback, func(ctx context.Context) ([]netip.Addr, error) {
+				return askDNS(ctx, server, network, host)
+			})
+		}
+		ips, err = first(ctx, host, fallback)
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	p.dns[key] = &dnsEntry{ips: ips, at: time.Now()}
+	p.mu.Unlock()
+	return ips, nil
 }
 
 // DialTCP connects to addr ("host:port") using address family "4" or "6".

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -61,6 +62,7 @@ type uiState struct {
 	Standby   bool     `json:"standby"` // protection is off, the program waits in the tray
 	Always    []string `json:"always"`  // always allowed countries
 	Guard     []string `json:"guard"`   // programs online only while protected
+	Missing   []string `json:"missing"` // of those, the ones that were not found
 	Sites     []string `json:"sites"`   // domains open only while protected
 	Autostart bool     `json:"autostart"`
 	Unsafe    bool     `json:"unsafe"` // not installed in a protected folder
@@ -178,6 +180,11 @@ func (d *daemon) uiSnapshot() string {
 		Autostart: d.autostart.Load(),
 		Unsafe:    !protectedFolder(d.exe),
 	}
+	for _, g := range cfg.Guard {
+		if !fileExists(g) {
+			u.Missing = append(u.Missing, g)
+		}
+	}
 	if s.IP.IsValid() {
 		u.Current = s.IP.String()
 		u.Country = s.Location.Effective()
@@ -259,6 +266,9 @@ func (d *daemon) uiSnapshot() string {
 	}
 	u.Info = strings.Join(info, "   |   ")
 	switch {
+	case len(u.Missing) > 0:
+		u.Warning = "Protected program not found, so not blocked: " + filepath.Base(u.Missing[0]) +
+			". Press “Add programs” and choose its new location."
 	case d.sites.blocker.lastProblem() != "":
 		u.Warning = "Protected sites: " + d.sites.blocker.lastProblem()
 	case len(d.warns) > 0:

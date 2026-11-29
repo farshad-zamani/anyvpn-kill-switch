@@ -2,6 +2,8 @@
 #include <sddl.h>
 #include <stdio.h>
 #include <tlhelp32.h>
+#include <commdlg.h>
+#include <objbase.h>
 #include <wininet.h>
 #include <string.h>
 #include <wchar.h>
@@ -338,4 +340,48 @@ int sys_policy_delete(const wchar_t *key, const wchar_t *name) {
     RegCloseKey(k);
     if (keys == 0 && values == 0) RegDeleteKeyExW(HKEY_LOCAL_MACHINE, key, KEY_WOW64_64KEY, 0);
     return e == ERROR_SUCCESS || e == ERROR_FILE_NOT_FOUND;
+}
+
+/* Lets the user choose a program file without a window of ours. Returns 1 and
+   the path, or 0 if cancelled. Call it from a thread of its own. */
+int sys_choose_program(const wchar_t *title, const wchar_t *dir, wchar_t *out, int cap) {
+    OPENFILENAMEW o;
+    HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    memset(&o, 0, sizeof o);
+    out[0] = 0;
+    o.lStructSize = sizeof o;
+    o.lpstrFilter = L"Programs (*.exe)\0*.exe\0";
+    o.lpstrFile = out;
+    o.nMaxFile = cap;
+    o.lpstrTitle = title;
+    o.lpstrInitialDir = dir;
+    o.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY |
+              OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
+    int ok = GetOpenFileNameW(&o) != 0;
+    if (SUCCEEDED(com)) CoUninitialize();
+    return ok;
+}
+
+/* The full paths, one per line in UTF-8, of the running processes whose file is
+   called like one of names. */
+void sys_paths_of(const wchar_t **names, int nnames, char *paths, int cap) {
+    int used = 0;
+    static wchar_t path[32768];
+    if (cap > 0) paths[0] = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W e;
+    e.dwSize = sizeof e;
+    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) {
+        int wanted = 0;
+        for (int i = 0; i < nnames && !wanted; i++) wanted = _wcsicmp(e.szExeFile, names[i]) == 0;
+        if (!wanted || !image_path(e.th32ProcessID, path, 32768) || used >= cap - 1) continue;
+        int w = WideCharToMultiByte(CP_UTF8, 0, path, -1, paths + used, cap - used - 1, NULL, NULL);
+        if (w > 0) {
+            used += w - 1;
+            paths[used++] = '\n';
+            paths[used] = 0;
+        }
+    }
+    CloseHandle(snap);
 }

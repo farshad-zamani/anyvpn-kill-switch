@@ -3,9 +3,7 @@
 package sites
 
 import (
-	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -61,53 +59,6 @@ func Names(domain string) []string {
 	return out
 }
 
-// Normalize turns what a user typed or pasted into a domain name.
-func Normalize(s string) (string, error) {
-	given := strings.TrimSpace(s)
-	s = strings.ToLower(given)
-	if i := strings.Index(s, "://"); i >= 0 {
-		s = s[i+3:]
-	}
-	if i := strings.IndexAny(s, "/?#"); i >= 0 {
-		s = s[:i]
-	}
-	if i := strings.LastIndex(s, "@"); i >= 0 {
-		s = s[i+1:]
-	}
-	if h, _, err := net.SplitHostPort(s); err == nil {
-		s = h
-	}
-	s = strings.TrimSuffix(strings.TrimPrefix(s, "*."), ".")
-	s = strings.TrimPrefix(s, "www.")
-	for _, r := range s {
-		if r > 127 {
-			return "", errors.New("write the domain with Latin letters (international names in their xn-- form)")
-		}
-	}
-	bad := fmt.Errorf("%q is not a domain name like example.com", given)
-	if _, err := netip.ParseAddr(s); err == nil {
-		return "", errors.New("give a domain name, not an address (use an address range for addresses)")
-	}
-	labels := strings.Split(s, ".")
-	if len(s) > 253 || len(labels) < 2 {
-		return "", bad
-	}
-	for _, l := range labels {
-		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
-			return "", bad
-		}
-		for _, c := range l {
-			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
-				return "", bad
-			}
-		}
-	}
-	if strings.Trim(labels[len(labels)-1], "0123456789") == "" {
-		return "", bad
-	}
-	return s, nil
-}
-
 // under reports whether host is domain or one of its subdomains.
 func under(host, domain string) bool {
 	return host == domain || strings.HasSuffix(host, "."+domain)
@@ -122,15 +73,6 @@ func Match(host string, domains []string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// Needed returns the first of the hosts that protecting domain would block.
-func Needed(domain string, hosts []string) (string, bool) {
-	i := slices.IndexFunc(hosts, func(h string) bool { return under(strings.ToLower(h), domain) })
-	if i < 0 {
-		return "", false
-	}
-	return hosts[i], true
 }
 
 const (

@@ -5,9 +5,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
-	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -111,25 +109,6 @@ func (c Config) Rules() policy.Rules {
 		BlockCountries: slices.Clone(c.BlockCountry),
 		AllowCountries: slices.Clone(c.AllowCountry),
 	}
-}
-
-// CheckHosts are the names the program itself needs to read the address and
-// find updates. Blocking one of them would stop protection from ever turning on.
-func (c Config) CheckHosts() []string {
-	out := []string{"api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
-	for _, list := range [][]string{c.Services4, c.Services6, c.Sentinels} {
-		for _, s := range list {
-			if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
-				out = append(out, u.Hostname())
-			}
-		}
-	}
-	for _, s := range c.STUNServers {
-		if h, _, err := net.SplitHostPort(s); err == nil {
-			out = append(out, h)
-		}
-	}
-	return out
 }
 
 // NormalizeCountry turns user input into an ISO 3166-1 alpha-2 code.
@@ -384,14 +363,18 @@ func Parse(text string) (Config, []string) {
 		case "allow":
 			c.Allow = append(c.Allow, strings.Trim(v, `"`))
 		case "site":
-			domain, err := sites.Normalize(v)
-			switch {
-			case err != nil:
+			domains, err := sites.Parse(v)
+			if err != nil {
 				warnf("site IGNORED: %v", err)
-			case len(c.Sites) >= sites.Max:
-				warnf("site IGNORED: at most %d sites", sites.Max)
-			case !slices.Contains(c.Sites, domain):
-				c.Sites = append(c.Sites, domain)
+				break
+			}
+			for _, domain := range domains {
+				switch {
+				case len(c.Sites) >= sites.Max:
+					warnf("site IGNORED: at most %d sites", sites.Max)
+				case !slices.Contains(c.Sites, domain):
+					c.Sites = append(c.Sites, domain)
+				}
 			}
 		case "guard":
 			path := strings.Trim(v, `"`)
@@ -421,18 +404,12 @@ func Parse(text string) (Config, []string) {
 	if len(c.AllowCountry) == 0 {
 		c.AllowCountry = nil
 	}
-	hosts := c.CheckHosts()
-	c.Sites = slices.DeleteFunc(c.Sites, func(domain string) bool {
-		host, needed := sites.Needed(domain, hosts)
-		if needed {
-			warnf("site %s IGNORED: the address checks need %s", domain, host)
-		}
-		return needed
-	})
-	if len(c.Sites) == 0 {
-		c.Sites = nil
+	// a site already covered by a wider entry is not listed twice
+	var list []string
+	for _, domain := range c.Sites {
+		list, _ = sites.Add(list, domain)
 	}
-	slices.Sort(c.Sites)
+	c.Sites = list
 	// The freshness window must leave room for a few checks.
 	if min := 3 * c.Interval; c.MaxUnverified < min {
 		c.MaxUnverified = min

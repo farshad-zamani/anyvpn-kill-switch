@@ -13,30 +13,7 @@ import (
 	"time"
 )
 
-func TestNormalize(t *testing.T) {
-	for in, want := range map[string]string{
-		"example.com":                         "example.com",
-		" https://WWW.Example.com/a/b?c=1 ":   "example.com",
-		"*.example.co.uk":                     "example.co.uk",
-		"user@mail.example.com:8443":          "mail.example.com",
-		"example.com.":                        "example.com",
-		"xn--mgba3a4f16a.ir":                  "xn--mgba3a4f16a.ir",
-		"sub.domain_with-marks.example.org#x": "sub.domain_with-marks.example.org",
-	} {
-		got, err := Normalize(in)
-		if err != nil || got != want {
-			t.Errorf("%q: got %q, %v", in, got, err)
-		}
-	}
-	for _, bad := range []string{"", "localhost", "1.2.3.4", "2001:db8::1", "exa mple.com", "-a.com", "a..com",
-		"example.123", "مثال.ir", "a.com'; rm", strings.Repeat("a", 70) + ".com"} {
-		if got, err := Normalize(bad); err == nil {
-			t.Errorf("%q accepted as %q", bad, got)
-		}
-	}
-}
-
-func TestMatchAndNeeded(t *testing.T) {
+func TestMatch(t *testing.T) {
 	list := []string{"example.com", "mail.test.org"}
 	for host, want := range map[string]string{"example.com": "example.com", "A.B.Example.com.": "example.com",
 		"mail.test.org": "mail.test.org", "test.org": "", "badexample.com": ""} {
@@ -44,13 +21,6 @@ func TestMatchAndNeeded(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: %q", host, got)
 		}
-	}
-	probes := []string{"www.google.com", "api.ipify.org"}
-	if h, ok := Needed("google.com", probes); !ok || h != "www.google.com" {
-		t.Fatal(h, ok)
-	}
-	if _, ok := Needed("mail.google.com", probes); ok {
-		t.Fatal("mail.google.com blocks no check")
 	}
 }
 

@@ -19,6 +19,8 @@ int      wf_guard_verify(int napps);
 int      wf_guard_present(void);
 void     wf_kill_apps(const wchar_t **apps, int napps, int proxyPort);
 void     wf_kill_remote(const uint32_t *ips, int n);
+uint32_t wf_site_cut(const uint32_t *v4, int n4, const uint8_t *v6, int n6,
+                     const wchar_t **exempt, int nexempt, const wchar_t **quic, int nquic);
 
 /* net_windows.c */
 void net_watch_start(void);
@@ -45,8 +47,10 @@ void     sys_wait_process(uint32_t pid, uint32_t ms);
 void     sys_open(const wchar_t *url);
 void     sys_console(int newWindow);
 void     sys_running(const wchar_t **apps, int napps, char *running);
+void     sys_paths_of(const wchar_t **names, int nnames, char *paths, int cap);
 int      sys_others(const wchar_t *name, char *paths, int cap, int end);
 void     sys_end_pipe_server(void);
+int      sys_choose_program(const wchar_t *title, const wchar_t *dir, wchar_t *out, int cap);
 void     sys_state_get(const wchar_t *name, char *out, int cap);
 void     sys_state_set(const wchar_t *name, const wchar_t *value);
 void     sys_proxy_override_get(char *out, int cap, int *configured);
@@ -70,7 +74,10 @@ enum { UI_READY = 1, UI_APPROVE, UI_BLOCK, UI_CHECK, UI_POWER, UI_FOLLOW, UI_ADD
        UI_ROW_ALLOW, UI_ROW_BLOCK, UI_ROW_REMOVE, UI_ADD_RANGE, UI_PROGRAMS, UI_UPDATE, UI_CHECK_UPDATE,
        UI_SITE, UI_CONTACT, UI_ADD_ALWAYS, UI_DEL_ALWAYS, UI_ADD_GUARD, UI_DEL_GUARD, UI_GUARD_PICKED,
        UI_AUTOSTART, UI_RANGE_FROM_ROWS, UI_ADD_SITE, UI_DEL_SITE };
-enum { UI_HEADLINE = 1, UI_DETAIL, UI_INFO, UI_WARNING, UI_UPDATE_BUTTON, UI_POWER_BUTTON, UI_VERSION };
+enum { UI_HEADLINE = 1, UI_DETAIL, UI_INFO, UI_WARNING, UI_UPDATE_BUTTON, UI_POWER_BUTTON, UI_VERSION, UI_SITE_BOX };
+/* kinds of questions: a notice; yes/no with No preselected; yes/no with Yes
+   preselected; yes/no/cancel (answer 1 yes, 2 no, 0 cancel) */
+enum { UI_ASK_TELL = 0, UI_ASK_CAREFUL, UI_ASK_AGREE, UI_ASK_CHOOSE };
 enum { UI_LIST_COUNTRIES = 1, UI_LIST_BLOCKED, UI_LIST_ROWS, UI_LIST_ALWAYS, UI_LIST_GUARD, UI_LIST_SITES };
 enum { UI_AT_VPN = 0, UI_AT_GUARD = 1 }; /* where a menu opens */
 int  gui_focus_existing(void);
@@ -82,7 +89,7 @@ void gui_enable(int running, int canApprove, int protecting);
 void gui_follow(int index);
 void gui_autostart(int on);
 void gui_range(const wchar_t *range, const wchar_t *hint);
-int  gui_ask(const wchar_t *text, int yesNo);
+int  gui_ask(const wchar_t *text, int kind);
 int  gui_menu(const wchar_t *lines, int at);
 int  gui_browse(wchar_t *paths, int cap);
 void gui_close(void);

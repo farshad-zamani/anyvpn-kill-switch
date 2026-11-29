@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"anyvpn/internal/autostart"
+	"anyvpn/internal/detect"
 	"anyvpn/internal/engine"
 	"anyvpn/internal/policy"
 )
@@ -201,6 +202,8 @@ func (d *daemon) runStandby() {
 		d.logf("blocking the protected programs: %v", err)
 		d.warns = append(d.warns, "the protected programs could not be blocked: "+err.Error())
 	}
+	d.prober = detect.NewProber(d.cfg.Services4, d.cfg.Services6, userAgent())
+	d.prober.Servers = dnsServers // for the addresses of protected sites
 	d.eng = engine.New(nopFirewall{}, d.db, d.options(), func(engine.Event) {}, time.Now)
 	d.eng.OnAccept = func(netip.Addr, policy.Location) {}
 	if C.sys_pipe_listen() == 0 {

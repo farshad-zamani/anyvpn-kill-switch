@@ -86,12 +86,12 @@ func TestAllowCountryAndGuard(t *testing.T) {
 }
 
 func TestProtectedSites(t *testing.T) {
-	c, warns := Parse("site = https://www.Example.org/x\nsite = example.org\nsite = mail.google.com\nsite = google.com\nsite = not a site\n")
-	if !slices.Equal(c.Sites, []string{"example.org", "mail.google.com"}) {
+	c, warns := Parse("site = https://www.Example.org/x\nsite = example.org, google.com\nsite = mail.google.com\nsite = 10.0.0.1\n")
+	// any site can be protected, also one the checks use; a narrower entry adds nothing
+	if !slices.Equal(c.Sites, []string{"example.org", "google.com"}) {
 		t.Fatal(c.Sites)
 	}
-	// google.com is needed by the checks, and one line is not a domain
-	if len(warns) != 2 {
+	if len(warns) != 1 {
 		t.Fatal(warns)
 	}
 	again, warns := Parse(c.Render())

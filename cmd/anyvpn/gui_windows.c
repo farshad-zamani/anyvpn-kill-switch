@@ -339,6 +339,7 @@ static void set_text(int field, const wchar_t *text) {
     case UI_INFO: SetWindowTextW(item(ID_INFO), text); return;
     case UI_WARNING: SetWindowTextW(item(ID_WARNING), text); return;
     case UI_POWER_BUTTON: SetWindowTextW(item(ID_POWER), text); return;
+    case UI_SITE_BOX: SetWindowTextW(item(ID_SITE), text); return;
     case UI_UPDATE_BUTTON:
         SetWindowTextW(item(ID_UPDATE), text);
         ShowWindow(item(ID_UPDATE), *text ? SW_SHOW : SW_HIDE);
@@ -458,6 +459,7 @@ static int browse_programs(struct browse *b) {
     return n;
 }
 
+static void command(int id, int code); /* the Enter key calls it again */
 static void command(int id, int code) {
     wchar_t text[700] = L"";
     switch (id) {
@@ -526,11 +528,12 @@ static void command(int id, int code) {
         break;
     }
     case ID_ADD_SITE:
+        /* the box is emptied only once the site was added */
         GetWindowTextW(item(ID_SITE), text, 699);
-        if (text[0]) {
-            emit(UI_ADD_SITE, text);
-            SetWindowTextW(item(ID_SITE), L"");
-        }
+        if (text[0]) emit(UI_ADD_SITE, text);
+        break;
+    case IDOK: /* the Enter key */
+        if (GetFocus() == item(ID_SITE) && running) command(ID_ADD_SITE, 0);
         break;
     case ID_DEL_SITE: {
         int i = (int)SendMessageW(item(ID_SITES), LB_GETCURSEL, 0, 0);
@@ -624,9 +627,14 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         if (w) SetWindowTextW(item(ID_RANGE), (const wchar_t *)w);
         SetWindowTextW(item(ID_RANGE_HINT), (const wchar_t *)l);
         return 0;
-    case WM_G_ASK:
-        return MessageBoxW(h, (const wchar_t *)l, TITLE,
-                           w ? MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION : MB_OK | MB_ICONINFORMATION) == IDYES;
+    case WM_G_ASK: {
+        UINT style = w == UI_ASK_TELL ? MB_OK | MB_ICONINFORMATION
+                   : w == UI_ASK_CAREFUL ? MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION
+                   : w == UI_ASK_AGREE ? MB_YESNO | MB_ICONQUESTION
+                   : MB_YESNOCANCEL | MB_ICONQUESTION;
+        int r = MessageBoxW(h, (const wchar_t *)l, TITLE, style);
+        return r == IDYES ? 1 : r == IDNO && w == UI_ASK_CHOOSE ? 2 : 0;
+    }
     case WM_G_MENU:
         return show_menu((const wchar_t *)l, (int)w);
     case WM_G_BROWSE:
@@ -725,7 +733,7 @@ void gui_enable(int isRunning, int approvable, int isProtecting) {
 void gui_follow(int index) { post(WM_G_FOLLOW, index, 0); }
 void gui_autostart(int on) { post(WM_G_AUTOSTART, on, 0); }
 void gui_range(const wchar_t *range, const wchar_t *hint) { post(WM_G_RANGE, (WPARAM)range, (LPARAM)hint); }
-int  gui_ask(const wchar_t *text, int yesNo) { return (int)post(WM_G_ASK, yesNo, (LPARAM)text); }
+int  gui_ask(const wchar_t *text, int kind) { return (int)post(WM_G_ASK, kind, (LPARAM)text); }
 int  gui_menu(const wchar_t *lines, int at) { return (int)post(WM_G_MENU, at, (LPARAM)lines); }
 int  gui_browse(wchar_t *paths, int cap) {
     struct browse b = {paths, cap};

@@ -49,6 +49,9 @@ type window struct {
 	running bool
 	after   bool                   // started to take over after an update
 	picked  atomic.Pointer[string] // protected program whose path is shown
+
+	added      string // a short note after adding a site (under draw)
+	addedUntil time.Time
 }
 
 var mainWindow = &window{shown: map[string]string{}}
@@ -182,8 +185,14 @@ func (w *window) start() {
 
 func leftover() bool { return C.wf_leftover() != 0 }
 
-func (w *window) tell(text string)     { C.gui_ask(wstr(text), 0) }
-func (w *window) ask(text string) bool { return C.gui_ask(wstr(text), 1) != 0 }
+func (w *window) tell(text string)     { C.gui_ask(wstr(text), C.UI_ASK_TELL) }
+func (w *window) ask(text string) bool { return C.gui_ask(wstr(text), C.UI_ASK_CAREFUL) != 0 }
+
+// agree asks about something that only adds protection: Enter says yes.
+func (w *window) agree(text string) bool { return C.gui_ask(wstr(text), C.UI_ASK_AGREE) != 0 }
+
+// choose asks yes, no or cancel: 1, 2 or 0.
+func (w *window) choose(text string) int { return int(C.gui_ask(wstr(text), C.UI_ASK_CHOOSE)) }
 
 // setText writes a text field if it changed.
 func (w *window) setText(field C.int, text string) {
@@ -250,10 +259,16 @@ func (w *window) render(u uiState, running bool) {
 	text(C.UI_HEADLINE, u.Headline)
 	text(C.UI_DETAIL, u.Detail)
 	info := u.Info
+	if time.Now().Before(w.addedUntil) {
+		info = w.added
+	}
 	if p := w.picked.Load(); p != nil {
-		if slices.Contains(u.Guard, *p) {
+		switch {
+		case slices.Contains(u.Missing, *p):
+			info = "Not found: " + *p + "   (press “Add programs” and choose its new location)"
+		case slices.Contains(u.Guard, *p):
 			info = "Selected: " + *p
-		} else {
+		default:
 			w.picked.Store(nil)
 		}
 	}
@@ -308,7 +323,7 @@ func (w *window) render(u uiState, running bool) {
 	}
 	countries("blocked", C.UI_LIST_BLOCKED, u.Blocked)
 	countries("always", C.UI_LIST_ALWAYS, u.Always)
-	if s := strings.Join(programNames(u.Guard), "\n"); w.changed("guard", s) {
+	if s := strings.Join(programNames(u.Guard, u.Missing), "\n"); w.changed("guard", s) {
 		C.gui_list(C.UI_LIST_GUARD, wstr(s))
 	}
 	if s := strings.Join(u.Sites, "\n"); w.changed("sites", s) {
@@ -324,8 +339,8 @@ func (w *window) render(u uiState, running bool) {
 }
 
 // programNames is the short form of the protected programs, with the folder
-// added where two share a name.
-func programNames(paths []string) []string {
+// added where two share a name and a mark on those that were not found.
+func programNames(paths, missing []string) []string {
 	count := map[string]int{}
 	for _, p := range paths {
 		count[strings.ToLower(filepath.Base(p))]++
@@ -335,6 +350,9 @@ func programNames(paths []string) []string {
 		name := filepath.Base(p)
 		if count[strings.ToLower(name)] > 1 {
 			name += "  (" + filepath.Base(filepath.Dir(p)) + ")"
+		}
+		if slices.Contains(missing, p) {
+			name = "⚠ " + name + "  - not found"
 		}
 		out = append(out, clean(name))
 	}
@@ -587,24 +605,55 @@ func (w *window) addGuard(state uiState) {
 	}
 }
 
-// addSite protects the domain typed into the box.
+// addSite protects what was typed into the box, in whatever form.
 func (w *window) addSite(text string, state uiState) {
-	domain, err := sites.Normalize(text)
+	entered, err := sites.Parse(text)
 	if err != nil {
 		w.tell(err.Error())
 		return
 	}
-	question := "Let " + domain + " and all of its subdomains open only while protected?\n\n" +
-		"In every browser and program on this PC it stays blocked unless protection is on and shows Protected, " +
-		"also while this app is closed."
+	var chosen, known []string
+	for _, domain := range entered {
+		if by, ok := sites.Match(domain, state.Sites); ok {
+			known = append(known, domain+" is already protected (by "+by+").")
+			continue
+		}
+		// one address inside a site: ask what is meant
+		if whole := sites.Whole(domain); whole != domain {
+			switch w.choose("You entered " + domain + ".\n\nProtect the whole site " + whole + "?\n\n" +
+				"Yes:  " + whole + " with every address in it (recommended)\nNo:  only " + domain + " and what is under it") {
+			case 1:
+				domain = whole
+			case 0:
+				return
+			}
+		}
+		chosen, _ = sites.Add(chosen, domain)
+	}
+	if len(chosen) == 0 {
+		w.tell(strings.Join(known, "\n"))
+		C.gui_text(C.UI_SITE_BOX, wstr(""))
+		return
+	}
+	question := "Protect " + strings.Join(chosen, ", ") + "?\n\n" +
+		"Every address of it, all subdomains included, opens only while protection is on and shows Protected. " +
+		"Otherwise it stays blocked in every browser, also while this app is closed."
 	if len(state.Sites) == 0 {
 		question += "\n\nSo that every subdomain is covered, Chrome, Edge, Brave and Firefox are set to use Windows' DNS " +
 			"(their own secure DNS is turned off and they may say they are managed). Restart your browser once."
 	}
-	if !w.ask(question) {
+	if !w.agree(question) {
 		return
 	}
-	if _, ok := w.command("site-add", domain); ok && len(state.Guard)+len(state.Sites) == 0 {
+	if _, ok := w.command("site-add", strings.Join(chosen, " ")); !ok {
+		return
+	}
+	C.gui_text(C.UI_SITE_BOX, wstr(""))
+	w.draw.Lock()
+	w.added = "Added " + strings.Join(chosen, ", ") + ". It opens while protected; turn protection off to see it blocked."
+	w.addedUntil = time.Now().Add(15 * time.Second)
+	w.draw.Unlock()
+	if len(state.Guard)+len(state.Sites) == 0 {
 		w.offerAutostart(state)
 	}
 }

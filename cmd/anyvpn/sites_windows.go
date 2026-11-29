@@ -10,6 +10,8 @@ import "C"
 // is accepted. While they are blocked
 //   - their names point to this computer in the hosts file,
 //   - a Windows name resolution rule covers every subdomain,
+//   - their addresses are blocked in the firewall, which ends the connections a
+//     browser already has and stops what it still remembers,
 //   - they are excepted from the system proxy, so that a proxy cannot fetch them.
 // All of it stays when the program is closed. As long as sites are listed,
 // browser policies also keep browsers on the Windows name resolution, because a
@@ -33,6 +35,7 @@ import (
 	"time"
 
 	"anyvpn/internal/config"
+	"anyvpn/internal/detect"
 	"anyvpn/internal/engine"
 	"anyvpn/internal/sites"
 )
@@ -51,6 +54,11 @@ type siteState struct {
 	RulesOK  bool     `json:"rulesOk,omitempty"`  // and writing it succeeded
 	Bypass   []string `json:"bypass,omitempty"`   // proxy exceptions added by us
 	Browsers []string `json:"browsers,omitempty"` // browser policy values added by us
+
+	IPs     sites.Seen `json:"ips,omitempty"`     // addresses the sites were seen at
+	CutFrom int64      `json:"cutFrom,omitempty"` // since when they are blocked
+	CutFor  string     `json:"cutFor,omitempty"`  // and which sites that was
+	CutDone bool       `json:"cutDone,omitempty"` // their addresses were asked for since
 }
 
 // clean reports that nothing is blocked. The browser policies are separate: they
@@ -117,7 +125,7 @@ func loadSiteState() siteState {
 
 func saveSiteState(s siteState) {
 	text := ""
-	if !s.clean() || len(s.Browsers) > 0 {
+	if !s.clean() || len(s.Browsers) > 0 || len(s.IPs) > 0 || s.CutFrom != 0 {
 		b, _ := json.Marshal(s)
 		text = string(b)
 	}
@@ -198,35 +206,63 @@ func setProxyOverride(list string) error {
 	return nil
 }
 
-// resetSiteConnections ends connections that are already open to the sites.
-// Other sites on the same servers just connect again.
-func resetSiteConnections(domains []string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-	var mu sync.Mutex
-	var found []C.uint32_t
-	var wg sync.WaitGroup
-	for _, d := range domains {
-		for _, name := range []string{d, "www." + d} {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				ips, _ := net.DefaultResolver.LookupNetIP(ctx, "ip4", name)
-				mu.Lock()
-				defer mu.Unlock()
-				for _, a := range ips {
-					if a = a.Unmap(); a.Is4() && !a.IsLoopback() && !a.IsUnspecified() {
-						b := a.As4()
-						found = append(found, C.uint32_t(binary.BigEndian.Uint32(b[:])))
-					}
-				}
-			}()
+// webBrowsers are never excepted from a site block, even when the user listed one
+// of them as a VPN program.
+var webBrowsers = []string{"chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe",
+	"chromium.exe", "librewolf.exe", "waterfox.exe", "iexplore.exe", "msedgewebview2.exe"}
+
+// resetAddresses ends the TCP connections already open to these addresses.
+func resetAddresses(ips []netip.Addr) {
+	var v4 []C.uint32_t
+	for _, a := range ips {
+		if a.Is4() {
+			b := a.As4()
+			v4 = append(v4, C.uint32_t(binary.BigEndian.Uint32(b[:])))
 		}
 	}
-	wg.Wait()
-	if len(found) > 0 {
-		C.wf_kill_remote(&found[0], C.int(len(found)))
+	if len(v4) > 0 {
+		C.wf_kill_remote(&v4[0], C.int(len(v4)))
 	}
+}
+
+// runningBrowsers are the program files of the web browsers that are running.
+func runningBrowsers() []string {
+	names, free := wlist(webBrowsers)
+	defer free()
+	out := lines(cText(64*1024, func(p *C.char, n C.int) { C.sys_paths_of(names, C.int(len(webBrowsers)), p, n) }))
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// blockAddresses replaces the firewall block of site addresses; with nothing to
+// block it removes it. The programs in exempt keep access; those in quic also
+// lose UDP port 443.
+func blockAddresses(ips []netip.Addr, exempt, quic []string) error {
+	var v4 []C.uint32_t
+	var v6 []C.uint8_t
+	for _, a := range ips {
+		if a.Is4() {
+			b := a.As4()
+			v4 = append(v4, C.uint32_t(binary.BigEndian.Uint32(b[:])))
+			continue
+		}
+		for _, x := range a.As16() {
+			v6 = append(v6, C.uint8_t(x))
+		}
+	}
+	var p4 *C.uint32_t
+	var p6 *C.uint8_t
+	if len(v4) > 0 {
+		p4 = &v4[0]
+	}
+	if len(v6) > 0 {
+		p6 = &v6[0]
+	}
+	arr, free := wlist(exempt)
+	defer free()
+	browsers, freeBrowsers := wlist(quic)
+	defer freeBrowsers()
+	return wfErr(C.wf_site_cut(p4, C.int(len(v4)), p6, C.int(len(v6)/16), arr, C.int(len(exempt)), browsers, C.int(len(quic))))
 }
 
 // siteBlocker brings Windows into the wanted state.
@@ -239,6 +275,174 @@ type siteBlocker struct {
 	problem atomic.Pointer[string]
 	ruleAt  time.Time // last attempt to write the name resolution rule
 	ruleFor string    // and for which domains
+
+	// set by the running program
+	lookup func(context.Context, string) []netip.Addr // addresses past the hosts file
+	asn    func(netip.Addr) uint32
+	exempt func() []string     // VPN programs, which keep access to the addresses
+	keep   func() []netip.Addr // never blocked: the DNS servers of this computer
+
+	cutKey    string      // what the address block in this process holds
+	resolving bool        // the addresses are being asked for
+	namesFail atomic.Bool // Windows was seen to still resolve a blocked name
+	checkedAt time.Time   // last look at that
+}
+
+// addresses asks for the addresses of names, a few at a time.
+func (b *siteBlocker) addresses(names []string) []netip.Addr {
+	if b.lookup == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var out []netip.Addr
+	slots := make(chan struct{}, 16)
+	for _, name := range names {
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			ips := b.lookup(ctx, name)
+			mu.Lock()
+			out = append(out, ips...)
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+// collect remembers where the sites are while they are open, so that the same
+// addresses can be blocked the moment protection ends.
+func (b *siteBlocker) collect(domains []string) {
+	var names []string
+	for _, d := range domains {
+		names = append(names, d, "www."+d)
+	}
+	ips := b.addresses(names)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(ips) == 0 {
+		return
+	}
+	s := loadSiteState()
+	if s.IPs == nil {
+		s.IPs = sites.Seen{}
+	}
+	s.IPs.Add(ips, time.Now())
+	s.IPs.Trim(time.Now())
+	saveSiteState(s)
+}
+
+// resolve asks for the addresses of sites that were just blocked and adds them
+// to the block.
+func (b *siteBlocker) resolve(domains []string) {
+	var names []string
+	for _, d := range domains {
+		names = append(names, sites.AddressNames(d)...)
+	}
+	ips := b.addresses(names)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.resolving = false
+	s := loadSiteState()
+	if s.CutFrom == 0 || s.CutFor != strings.Join(domains, ",") {
+		return // opened again, or other sites by now
+	}
+	if s.IPs == nil {
+		s.IPs = sites.Seen{}
+	}
+	s.IPs.Add(ips, time.Now())
+	s.IPs.Trim(time.Now())
+	s.CutDone = true
+	saveSiteState(s)
+	if err := b.cut(s); err != nil {
+		b.log("protected sites: %v", err)
+		return
+	}
+	resetAddresses(s.IPs.Addresses())
+	b.log("protected sites: %d address(es) of them are blocked too", len(s.IPs))
+}
+
+// cut blocks the addresses of the sites. The caller holds mu.
+func (b *siteBlocker) cut(s siteState) error {
+	since := time.Since(time.Unix(s.CutFrom, 0))
+	asn := b.asn
+	if asn == nil {
+		asn = func(netip.Addr) uint32 { return 0 }
+	}
+	list := s.IPs.Cut(since, !b.namesFail.Load(), asn)
+	if b.keep != nil {
+		// without its DNS server nothing at all would work
+		keep := b.keep()
+		list = slices.DeleteFunc(list, func(a netip.Addr) bool { return slices.Contains(keep, a) })
+	}
+	var quic []string
+	if since < sites.QuicPause {
+		quic = runningBrowsers()
+	}
+	var exempt []string
+	if b.exempt != nil {
+		exempt = b.exempt()
+	}
+	key := fmt.Sprint(list, quic, exempt)
+	if key == b.cutKey {
+		return nil
+	}
+	if err := blockAddresses(list, exempt, quic); err != nil {
+		return fmt.Errorf("the addresses of the sites could not be blocked: %w", err)
+	}
+	b.cutKey = key
+	return nil
+}
+
+// uncut removes the block of the addresses. The caller holds mu.
+func (b *siteBlocker) uncut() error {
+	if b.cutKey == "" {
+		return nil
+	}
+	if err := blockAddresses(nil, nil, nil); err != nil {
+		return err
+	}
+	b.cutKey = ""
+	return nil
+}
+
+// checkNames looks at what Windows now answers for the blocked names. Anything
+// public means the name block did not take effect on this computer.
+func (b *siteBlocker) checkNames(domains []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	var wrong []string
+	answered := 0
+	for i, d := range domains {
+		if i == 5 {
+			break
+		}
+		for _, name := range []string{d, "www." + d} {
+			ips, _ := net.DefaultResolver.LookupNetIP(ctx, "ip", name)
+			answered += len(ips)
+			for _, a := range ips {
+				if detect.Public(a.Unmap()) {
+					wrong = append(wrong, name+" -> "+a.String())
+					break
+				}
+			}
+		}
+	}
+	if answered == 0 {
+		return // nothing can be looked up at the moment: no news
+	}
+	if len(wrong) > 0 && !b.namesFail.Swap(true) {
+		b.log("protected sites: Windows still resolves %s; their addresses stay blocked", strings.Join(wrong, ", "))
+	}
+	if len(wrong) == 0 && b.namesFail.Swap(false) {
+		b.log("protected sites: names are blocked as expected again")
+	}
 }
 
 // apply blocks the domains (pointing them as mode says) or, with block false,
@@ -257,6 +461,12 @@ func (b *siteBlocker) apply(block bool, domains []string, mode int, quick, brows
 	}
 	changed := key != b.applied
 	var err, policy error
+	if len(domains) == 0 && !quick {
+		if s := loadSiteState(); len(s.IPs) > 0 {
+			s.IPs = nil
+			saveSiteState(s)
+		}
+	}
 	if !quick {
 		policy = browserPolicies(browsers && len(domains) > 0)
 	}
@@ -284,11 +494,30 @@ func (b *siteBlocker) apply(block bool, domains []string, mode int, quick, brows
 
 func (b *siteBlocker) block(domains []string, mode int, quick bool) error {
 	s := loadSiteState()
-	if !s.Hosts && !quick {
-		resetSiteConnections(domains) // before their names stop resolving
+	if s.IPs == nil {
+		s.IPs = sites.Seen{}
+	}
+	// just blocked, or other sites than before
+	fresh := s.CutFrom == 0 || s.CutFor != strings.Join(domains, ",")
+	if fresh {
+		s.CutFrom, s.CutFor, s.CutDone = time.Now().Unix(), strings.Join(domains, ","), false
 	}
 	s.Hosts = true
 	saveSiteState(s) // recorded first, so that it can always be undone
+
+	// The addresses first, on their own: this ends the connections already open
+	// and holds even if the names cannot be blocked.
+	var cutErr error
+	if !quick {
+		if cutErr = b.cut(s); cutErr == nil && fresh {
+			resetAddresses(s.IPs.Addresses())
+		}
+		if !s.CutDone && !b.resolving && b.lookup != nil {
+			b.resolving = true
+			go b.resolve(slices.Clone(domains))
+		}
+	}
+
 	changed, err := writeHosts(domains, mode)
 	if err != nil {
 		// without the hosts lines a proxy exception would connect the sites directly
@@ -333,11 +562,29 @@ func (b *siteBlocker) block(domains []string, mode int, quick bool) error {
 	if changed {
 		hidden("ipconfig.exe", "/flushdns")
 	}
+	if quick {
+		return err
+	}
+
+	if cutErr != nil {
+		err = cutErr
+	}
+	if fresh || time.Since(b.checkedAt) > time.Minute {
+		b.checkedAt = time.Now()
+		go b.checkNames(domains)
+	}
 	return err
 }
 
 func (b *siteBlocker) open(quick bool) error {
+	if err := b.uncut(); err != nil {
+		return err
+	}
 	s := loadSiteState()
+	if s.CutFrom != 0 {
+		s.CutFrom, s.CutFor = 0, ""
+		saveSiteState(s)
+	}
 	if s.clean() {
 		return nil
 	}
@@ -394,6 +641,9 @@ func removeSites() error {
 	if err := b.open(false); err != nil {
 		return err
 	}
+	s := loadSiteState()
+	s.IPs = nil
+	saveSiteState(s)
 	setNameRule(nil) // also a rule whose record was lost
 	_, err := writeHosts(nil, toNowhere)
 	return err
@@ -404,6 +654,7 @@ func removeSites() error {
 
 type siteWatch struct {
 	blocker siteBlocker
+	ready   sync.Once
 	once    sync.Once
 	mode    int // where blocked names point while we run; set by listen
 
@@ -477,7 +728,9 @@ func (d *daemon) watchSiteConnections() {
 
 // siteLoop keeps the protected sites blocked or open as the state demands.
 func (d *daemon) siteLoop() {
-	d.sites.blocker.log = d.logf
+	d.prepareSites()
+	var collected time.Time
+	var collectedFor string
 	var pausedSince time.Time
 	for range time.Tick(300 * time.Millisecond) {
 		if d.quit.Load() || d.ending.Load() {
@@ -504,13 +757,36 @@ func (d *daemon) siteLoop() {
 			d.listen()
 		}
 		d.sites.blocker.apply(block, domains, d.sites.mode, false, d.snap.Load().BrowserDNS)
+		// while open, note where the sites are now
+		if key := strings.Join(domains, ","); !block && len(domains) > 0 && (key != collectedFor || time.Since(collected) > 30*time.Second) {
+			collected, collectedFor = time.Now(), key
+			go d.sites.blocker.collect(domains)
+		}
 	}
+}
+
+// prepareSites gives the site blocker what it needs from the running program.
+func (d *daemon) prepareSites() {
+	d.sites.ready.Do(func() {
+		b := &d.sites.blocker
+		b.log = d.logf
+		if d.prober != nil {
+			b.lookup = d.prober.Addresses
+		}
+		b.asn = func(a netip.Addr) uint32 { return d.db.Locate(a).ASN }
+		b.keep = dnsServers
+		b.exempt = func() []string {
+			return slices.DeleteFunc(slices.Clone(d.snap.Load().Allow), func(p string) bool {
+				return slices.Contains(webBrowsers, strings.ToLower(filepath.Base(p)))
+			})
+		}
+	})
 }
 
 // closeSites blocks the protected sites before the program ends.
 func (d *daemon) closeSites(quick bool) {
 	if domains := d.snap.Load().Sites; len(domains) > 0 {
-		d.sites.blocker.log = d.logf
+		d.prepareSites()
 		d.sites.blocker.apply(true, domains, toNowhere, quick, d.snap.Load().BrowserDNS)
 	}
 }
@@ -533,7 +809,8 @@ func (d *daemon) tellSite(host string) {
 		return
 	}
 	d.sites.mu.Lock()
-	recent := time.Since(d.sites.told[domain]) < 30*time.Second
+	// programs ask for popular sites all the time: do not repeat soon
+	recent := time.Since(d.sites.told[domain]) < 5*time.Minute
 	if d.sites.told == nil {
 		d.sites.told = map[string]time.Time{}
 	}
@@ -552,24 +829,26 @@ func (d *daemon) tellSite(host string) {
 func (d *daemon) siteCmd(r request) (string, error) {
 	list := slices.Clone(d.cfg.Sites)
 	arg := strings.TrimSpace(r.Arg)
+	var notes []string
 	switch r.Cmd {
 	case "site-add":
-		domain, err := sites.Normalize(arg)
+		domains, err := sites.Parse(arg)
 		if err != nil {
 			return "", err
 		}
-		if host, needed := sites.Needed(domain, d.cfg.CheckHosts()); needed {
-			return "", fmt.Errorf("%s cannot be protected: the address checks need %s.\nProtect a more specific name, "+
-				"or change the services in anyvpn.ini", domain, host)
+		for _, domain := range domains {
+			next, covered := sites.Add(list, domain)
+			if covered != "" {
+				if covered != domain {
+					notes = append(notes, domain+" is already covered by "+covered+".")
+				}
+				continue
+			}
+			if len(next) > sites.Max {
+				return "", fmt.Errorf("at most %d sites can be protected", sites.Max)
+			}
+			list = next
 		}
-		if slices.Contains(list, domain) {
-			break
-		}
-		if len(list) >= sites.Max {
-			return "", fmt.Errorf("at most %d sites can be protected", sites.Max)
-		}
-		list = append(list, domain)
-		slices.Sort(list)
 	case "site-remove":
 		if n, err := strconv.Atoi(arg); err == nil && n >= 1 && n <= len(list) {
 			list = slices.Delete(list, n-1, n)
@@ -589,6 +868,9 @@ func (d *daemon) siteCmd(r request) (string, error) {
 		return "No protected sites.", nil
 	}
 	var b strings.Builder
+	for _, n := range notes {
+		b.WriteString(n + "\n")
+	}
 	b.WriteString("Open only while protected (with their subdomains):\n")
 	for i, s := range list {
 		fmt.Fprintf(&b, "  %d. %s\n", i+1, s)
