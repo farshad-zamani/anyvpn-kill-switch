@@ -1,5 +1,7 @@
 #include <windows.h>
 #include <sddl.h>
+#include <tlhelp32.h>
+#include <wininet.h>
 #include <string.h>
 #include <wchar.h>
 #include "native.h"
@@ -139,4 +141,156 @@ int sys_msgbox(const wchar_t *text, const wchar_t *title, int yesNo) {
     UINT f = MB_TOPMOST | MB_SETFOREGROUND | MB_ICONWARNING;
     f |= yesNo ? MB_YESNO | MB_DEFBUTTON2 : MB_OK;
     return MessageBoxW(NULL, text, title, f) == IDYES;
+}
+
+static int image_path(DWORD pid, wchar_t *out, DWORD cap) {
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return 0;
+    BOOL ok = QueryFullProcessImageNameW(p, 0, out, &cap);
+    CloseHandle(p);
+    return ok;
+}
+
+static const wchar_t *base_name(const wchar_t *path) {
+    const wchar_t *s = wcsrchr(path, L'\\');
+    return s ? s + 1 : path;
+}
+
+/* Sets running[i] to 1 if a process of the program apps[i] exists. */
+void sys_running(const wchar_t **apps, int napps, char *running) {
+    memset(running, 0, napps);
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W e;
+    e.dwSize = sizeof e;
+    static wchar_t path[32768];
+    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) {
+        int looked = 0;
+        for (int i = 0; i < napps; i++) {
+            if (running[i] || _wcsicmp(e.szExeFile, base_name(apps[i])) != 0) continue;
+            if (!looked) { /* open the process only if a name matches */
+                if (!image_path(e.th32ProcessID, path, 32768)) break;
+                looked = 1;
+            }
+            if (_wcsicmp(path, apps[i]) == 0) running[i] = 1;
+        }
+    }
+    CloseHandle(snap);
+}
+
+/* Finds the other processes of the image called name. Writes their full paths,
+   one per line in UTF-8, and ends them if asked to. Returns how many. */
+int sys_others(const wchar_t *name, char *paths, int cap, int end) {
+    int n = 0, used = 0;
+    if (cap > 0) paths[0] = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W e;
+    e.dwSize = sizeof e;
+    static wchar_t path[32768];
+    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) {
+        if (e.th32ProcessID == GetCurrentProcessId() || _wcsicmp(e.szExeFile, name) != 0) continue;
+        n++;
+        if (image_path(e.th32ProcessID, path, 32768) && used < cap - 1) {
+            int w = WideCharToMultiByte(CP_UTF8, 0, path, -1, paths + used, cap - used - 1, NULL, NULL);
+            if (w > 0) {
+                used += w - 1;
+                paths[used++] = '\n';
+                paths[used] = 0;
+            }
+        }
+        if (end) {
+            HANDLE p = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, e.th32ProcessID);
+            if (p) {
+                TerminateProcess(p, 0);
+                WaitForSingleObject(p, 5000);
+                CloseHandle(p);
+            }
+        }
+    }
+    CloseHandle(snap);
+    return n;
+}
+
+/* Keeps the version shown under Installed apps right after an update made from
+   inside the program. Does nothing unless this copy is the installed one. */
+void sys_set_installed_version(const wchar_t *key, const wchar_t *dir, const wchar_t *version) {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY, &k) != ERROR_SUCCESS) return;
+    wchar_t where[1024];
+    DWORD n = sizeof where, type = 0;
+    if (RegQueryValueExW(k, L"InstallLocation", NULL, &type, (BYTE *)where, &n) == ERROR_SUCCESS && type == REG_SZ) {
+        where[(sizeof where / sizeof where[0]) - 1] = 0;
+        size_t len = wcslen(where);
+        while (len && where[len - 1] == L'\\') where[--len] = 0;
+        if (_wcsicmp(where, dir) == 0)
+            RegSetValueExW(k, L"DisplayVersion", 0, REG_SZ, (const BYTE *)version, (DWORD)((wcslen(version) + 1) * sizeof(wchar_t)));
+    }
+    RegCloseKey(k);
+}
+
+/* Ends the process that holds the control channel, whatever its file is called. */
+void sys_end_pipe_server(void) {
+    HANDLE h = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                           SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    ULONG pid = 0;
+    BOOL ok = GetNamedPipeServerProcessId(h, &pid);
+    CloseHandle(h);
+    if (!ok || pid == 0 || pid == GetCurrentProcessId()) return;
+    HANDLE p = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+    if (!p) return;
+    TerminateProcess(p, 0);
+    WaitForSingleObject(p, 5000);
+    CloseHandle(p);
+}
+
+#define OWN_KEY L"SOFTWARE\\AnyVPN Kill Switch"
+#define PROXY_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
+
+/* A record of the program in the machine registry, which only Administrators
+   can change. Read as UTF-8; an empty value removes it. */
+void sys_state_get(const wchar_t *name, char *out, int cap) {
+    static wchar_t value[32768];
+    DWORD n = sizeof value - sizeof(wchar_t);
+    out[0] = 0;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, OWN_KEY, name, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, value, &n) != ERROR_SUCCESS) return;
+    if (WideCharToMultiByte(CP_UTF8, 0, value, -1, out, cap, NULL, NULL) <= 0) out[0] = 0;
+}
+
+void sys_state_set(const wchar_t *name, const wchar_t *value) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, OWN_KEY, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    if (*value) RegSetValueExW(k, name, 0, REG_SZ, (const BYTE *)value, (DWORD)((wcslen(value) + 1) * sizeof(wchar_t)));
+    else RegDeleteValueW(k, name);
+    RegCloseKey(k);
+}
+
+/* The system proxy's exception list, in UTF-8. configured: a proxy server is set. */
+void sys_proxy_override_get(char *out, int cap, int *configured) {
+    static wchar_t value[16384];
+    wchar_t server[1024] = L"";
+    DWORD n = sizeof value - sizeof(wchar_t);
+    out[0] = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, PROXY_KEY, L"ProxyOverride", RRF_RT_REG_SZ, NULL, value, &n) == ERROR_SUCCESS)
+        if (WideCharToMultiByte(CP_UTF8, 0, value, -1, out, cap, NULL, NULL) <= 0) out[0] = 0;
+    n = sizeof server;
+    *configured = RegGetValueW(HKEY_CURRENT_USER, PROXY_KEY, L"ProxyServer", RRF_RT_REG_SZ, NULL, server, &n) == ERROR_SUCCESS && server[0];
+}
+
+/* Writes the exception list and tells running programs. An empty list is removed. */
+int sys_proxy_override_set(const wchar_t *value) {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, PROXY_KEY, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return 0;
+    LONG e;
+    if (*value) {
+        e = RegSetValueExW(k, L"ProxyOverride", 0, REG_SZ, (const BYTE *)value, (DWORD)((wcslen(value) + 1) * sizeof(wchar_t)));
+    } else {
+        e = RegDeleteValueW(k, L"ProxyOverride");
+        if (e == ERROR_FILE_NOT_FOUND) e = ERROR_SUCCESS;
+    }
+    RegCloseKey(k);
+    InternetSetOptionW(NULL, INTERNET_OPTION_SETTINGS_CHANGED, NULL, 0);
+    InternetSetOptionW(NULL, INTERNET_OPTION_REFRESH, NULL, 0);
+    return e == ERROR_SUCCESS;
 }

@@ -172,8 +172,11 @@ func (d *daemon) restart() (string, error) {
 	if err := spawn(cmd, false); err != nil {
 		return "", err
 	}
-	d.logf("restarting; the Internet stays closed until approved")
+	d.logf("restarting; the Internet stays closed until an accepted address is verified")
 	d.quit.Store(true)
+	d.eng.SetStopped(true)
+	d.saveMemory(false)
+	d.closeSites(false)
 	d.hist.Flush()
 	go func() {
 		time.Sleep(500 * time.Millisecond)

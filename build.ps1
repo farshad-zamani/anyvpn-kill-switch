@@ -1,8 +1,10 @@
 # Builds AnyVPNKillSwitch.exe on Windows.
 # Needs Go 1.24+ and a MinGW-w64 gcc with windres on PATH (for example w64devkit).
+# With -Installer also AnyVPNKillSwitch-Setup.exe, which needs Inno Setup 6.3+.
 param(
-    [string]$Version = "1.1.0",
+    [string]$Version = "1.2.0",
     [string]$Out = "AnyVPNKillSwitch.exe",
+    [switch]$Installer,
     [switch]$SkipTests
 )
 $ErrorActionPreference = "Stop"
@@ -33,3 +35,19 @@ try {
 }
 $hash = (Get-FileHash $Out -Algorithm SHA256).Hash.ToLower()
 Write-Host "built $Out $Version  sha256 $hash"
+
+if ($Installer) {
+    $iscc = @(
+        $env:ISCC,
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+        "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $iscc) { throw "Inno Setup 6 was not found; set the ISCC variable to ISCC.exe" }
+    $source = (Resolve-Path $Out).Path
+    $folder = Split-Path $source
+    Invoke-Checked { & $iscc /Qp "/DAppVersion=$Version" "/DSourceExe=$source" "/DOutputDir=$folder" installer\AnyVPNKillSwitch.iss }
+    $setup = Join-Path $folder "AnyVPNKillSwitch-Setup.exe"
+    $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+    Write-Host "built $setup $Version  sha256 $hash"
+}

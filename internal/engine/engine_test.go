@@ -152,7 +152,9 @@ func TestAutoResumeNeedsStableAcceptedAddress(t *testing.T) {
 	r.expect(t, Armed)
 }
 
-func TestFlappingStopsAutoResume(t *testing.T) {
+// An unstable connection still reconnects by itself, but only after it has held
+// much longer.
+func TestFlappingSlowsAutoResume(t *testing.T) {
 	r := newRig()
 	r.lock(t, one(ipA))
 	for i := range resumeLimit {
@@ -164,11 +166,13 @@ func TestFlappingStopsAutoResume(t *testing.T) {
 		}
 	}
 	r.see(policy.IPv4, ipB)
-	r.feed(policy.IPv4, ipA, 20)
-	r.expect(t, Blocked)
 	if !strings.Contains(r.e.Report(), "unstable") {
 		t.Fatal(r.e.Report())
 	}
+	r.feed(policy.IPv4, ipA, 30)
+	r.expect(t, Blocked)
+	r.feed(policy.IPv4, ipA, 35)
+	r.expect(t, Armed)
 }
 
 func TestManualBlockNeverResumes(t *testing.T) {
@@ -679,4 +683,147 @@ func TestStoppedEngineLeavesTheFirewallAlone(t *testing.T) {
 	if r.fw.closes == closes {
 		t.Fatal("not closed after the removal failed")
 	}
+}
+
+var (
+	v6a = netip.MustParseAddr("2a01:4f8:1:2::1")
+	v6b = netip.MustParseAddr("2a01:4f8:9:9::1")
+)
+
+func dualCandidate() policy.Candidate {
+	return policy.Candidate{policy.IPv4: {ipA}, policy.IPv6: {v6a}}
+}
+
+// The VPN comes back with the same IPv4 address but a new IPv6 address: the
+// Internet reopens, IPv6 stays closed until the approved address returns.
+func TestSameIPv4ReturnsWithNewIPv6(t *testing.T) {
+	r := newRig()
+	r.lock(t, dualCandidate())
+	r.see(policy.IPv4, ipB)
+	r.expect(t, Blocked)
+	for range 6 {
+		r.see(policy.IPv4, ipA)
+		r.see(policy.IPv6, v6b)
+		r.wait(time.Second)
+	}
+	r.expect(t, Armed)
+	if r.fw.v6 {
+		t.Fatal("IPv6 must stay closed with an address that was never accepted")
+	}
+	if !r.e.Snapshot().IPv6Held {
+		t.Fatal("not reported")
+	}
+	r.see(policy.IPv6, v6b) // still the other address: nothing happens
+	r.expect(t, Armed)
+	r.feed(policy.IPv4, ipA, 30) // no freshness is demanded from a closed family
+	r.expect(t, Armed)
+	r.see(policy.IPv6, v6a)
+	r.expect(t, Armed)
+	if !r.fw.v6 || r.e.Snapshot().IPv6Held {
+		t.Fatal("IPv6 not reopened")
+	}
+	r.see(policy.IPv6, v6b) // and a change blocks again
+	r.expect(t, Blocked)
+}
+
+func TestSameIPv4ReturnsWithoutIPv6(t *testing.T) {
+	r := newRig()
+	r.lock(t, dualCandidate())
+	r.see(policy.IPv4, ipB)
+	r.feed(policy.IPv4, ipA, 4)
+	r.expect(t, Blocked) // IPv6 may only be slow
+	r.feed(policy.IPv4, ipA, 4)
+	r.expect(t, Armed)
+	if r.fw.v6 {
+		t.Fatal("IPv6 open without proof")
+	}
+}
+
+func TestPausedDoesNotWaitForeverForIPv6(t *testing.T) {
+	r := newRig()
+	r.lock(t, dualCandidate())
+	r.e.NetworkChange("x")
+	r.feed(policy.IPv4, ipA, 4)
+	r.expect(t, Paused)
+	r.feed(policy.IPv4, ipA, 3)
+	r.expect(t, Armed)
+	if r.fw.v6 {
+		t.Fatal("IPv6 open without proof")
+	}
+}
+
+func TestAlwaysAllowedCountry(t *testing.T) {
+	allowNL := func(o *Options) { o.Rules.AllowCountries = []string{"NL"} }
+	r := newRig(allowNL)
+	r.lock(t, one(ipA))
+	r.see(policy.IPv4, ipB) // NL: stays open
+	r.expect(t, Armed)
+	r.see(policy.IPv4, ipA3) // DE, never approved
+	r.expect(t, Blocked)
+	r.feed(policy.IPv4, ipB, 6)
+	r.expect(t, Armed)
+
+	// taking the country away applies at once
+	r.see(policy.IPv4, ipB)
+	r.e.SetOptions(defaults())
+	r.expect(t, Blocked)
+
+	// a blocked country or range always wins
+	r = newRig(allowNL, func(o *Options) { o.Rules.BlockRanges = []netip.Prefix{netip.MustParsePrefix("9.9.9.0/24")} })
+	r.lock(t, one(ipA))
+	r.see(policy.IPv4, ipB)
+	r.expect(t, Blocked)
+}
+
+func TestRestoreReopensOnlyOnTheRememberedAddress(t *testing.T) {
+	first := newRig()
+	first.lock(t, dualCandidate())
+	m, ok := first.e.Memory()
+	if !ok || m.Manual {
+		t.Fatal(m, ok)
+	}
+
+	r := newRig()
+	r.fw.open = true // after a reboot traffic flows until the gate is closed
+	if !r.e.Restore(m, false, "starting with Windows") {
+		t.Fatal("not restored")
+	}
+	r.expect(t, Blocked)
+	r.feed(policy.IPv4, ipB, 20) // the real address before the VPN connects
+	r.expect(t, Blocked)
+	captures := r.fw.captures
+	r.feed(policy.IPv4, ipA, 8)
+	r.expect(t, Armed)
+	if r.fw.captures != captures+1 {
+		t.Fatal("adapter not read again")
+	}
+}
+
+func TestRestoreKeepsAManualBlock(t *testing.T) {
+	first := newRig()
+	first.lock(t, one(ipA))
+	first.e.ManualBlock()
+	m, ok := first.e.Memory()
+	if !ok || !m.Manual {
+		t.Fatal(m, ok)
+	}
+	r := newRig()
+	r.e.Restore(m, false, "x")
+	r.feed(policy.IPv4, ipA, 20)
+	r.expect(t, Blocked)
+}
+
+func TestRestoreWithNothingToWaitFor(t *testing.T) {
+	r := newRig()
+	if r.e.Restore(Memory{}, false, "x") || r.e.State() != Learning {
+		t.Fatal("restored from nothing")
+	}
+	r = newRig(func(o *Options) { o.Rules.AllowCountries = []string{"NL"} })
+	if !r.e.Restore(Memory{}, false, "x") {
+		t.Fatal("an allowed country is something to wait for")
+	}
+	r.feed(policy.IPv4, ipA, 20)
+	r.expect(t, Blocked)
+	r.feed(policy.IPv4, ipB, 8)
+	r.expect(t, Armed)
 }

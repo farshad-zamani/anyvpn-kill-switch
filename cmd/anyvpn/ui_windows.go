@@ -30,6 +30,7 @@ const (
 	rowAlways  = "Always allowed"
 	rowNever   = "Never allowed"
 	rowCountry = "Blocked country"
+	rowFree    = "Allowed country"
 	rowSeen    = "Used before"
 )
 
@@ -56,6 +57,13 @@ type uiState struct {
 	Warning  string   `json:"warning"`
 	Allowed  []string `json:"allowed"`
 	Update   uiUpdate `json:"update"`
+
+	Standby   bool     `json:"standby"` // protection is off, the program waits in the tray
+	Always    []string `json:"always"`  // always allowed countries
+	Guard     []string `json:"guard"`   // programs online only while protected
+	Sites     []string `json:"sites"`   // domains open only while protected
+	Autostart bool     `json:"autostart"`
+	Unsafe    bool     `json:"unsafe"` // not installed in a protected folder
 }
 
 const maxRows = 120 // the answer must fit into one pipe message
@@ -100,6 +108,9 @@ func (d *daemon) rows(cfg *config.Config) []uiRow {
 				covered[p] = true
 				return rowAlways
 			}
+		}
+		if rules.CountryAllowed(loc) {
+			return rowFree
 		}
 		if d.eng.Approved(ip) {
 			return rowNow
@@ -159,6 +170,13 @@ func (d *daemon) uiSnapshot() string {
 		Allowed: slices.Clone(cfg.Allow),
 		Approve: s.State != engine.Armed,
 		Update:  d.upd.view(),
+
+		Standby:   d.standby,
+		Always:    slices.Clone(cfg.AllowCountry),
+		Guard:     slices.Clone(cfg.Guard),
+		Sites:     slices.Clone(cfg.Sites),
+		Autostart: d.autostart.Load(),
+		Unsafe:    !protectedFolder(d.exe),
 	}
 	if s.IP.IsValid() {
 		u.Current = s.IP.String()
@@ -172,6 +190,15 @@ func (d *daemon) uiSnapshot() string {
 		where += "  ·  " + p
 	}
 	switch {
+	case d.standby:
+		u.Color, u.Headline, u.Detail = colorGray, "Protection is off", "The Internet is open and nothing is watched."
+		if len(cfg.Guard) > 0 {
+			u.Detail = "The Internet is open and nothing is watched. Protected programs have no Internet."
+		}
+		if len(cfg.Sites) > 0 {
+			u.Detail = "The Internet is open and nothing is watched. Protected programs and sites are blocked."
+		}
+		u.Approve = false
 	case s.State == engine.Armed:
 		u.Color, u.Headline, u.Detail = colorGreen, "Protected", where
 	case s.State == engine.Paused:
@@ -206,14 +233,34 @@ func (d *daemon) uiSnapshot() string {
 			info = append(info, "UDP check not answering")
 		}
 	}
-	lock := d.fw.LockStatus()
-	if strings.HasPrefix(lock, "ON") {
-		info = append(info, "Adapter lock on")
-	} else {
-		info = append(info, "Adapter lock off")
+	if !d.standby {
+		if strings.HasPrefix(d.fw.LockStatus(), "ON") {
+			info = append(info, "Adapter lock on")
+		} else {
+			info = append(info, "Adapter lock off")
+		}
+	}
+	if s.IPv6Held {
+		info = append(info, "IPv6 blocked until its accepted address is back")
+	}
+	if len(cfg.Guard) > 0 {
+		state := "no Internet"
+		if d.guardedOnline() {
+			state = "online"
+		}
+		info = append(info, fmt.Sprintf("Protected programs: %d, %s", len(cfg.Guard), state))
+	}
+	if len(cfg.Sites) > 0 {
+		state := "blocked"
+		if d.guardedOnline() {
+			state = "open"
+		}
+		info = append(info, fmt.Sprintf("Protected sites: %d, %s", len(cfg.Sites), state))
 	}
 	u.Info = strings.Join(info, "   |   ")
 	switch {
+	case d.sites.blocker.lastProblem() != "":
+		u.Warning = "Protected sites: " + d.sites.blocker.lastProblem()
 	case len(d.warns) > 0:
 		u.Warning = d.warns[0]
 	case d.trapped.Load():

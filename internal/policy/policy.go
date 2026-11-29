@@ -71,6 +71,7 @@ type Rules struct {
 	TrustRanges    []netip.Prefix
 	BlockRanges    []netip.Prefix
 	BlockCountries []string // upper case two letter codes
+	AllowCountries []string // always accepted, like TrustRanges
 }
 
 // Key is the block of addresses that approving ip approves.
@@ -112,6 +113,12 @@ func (r Rules) Forbidden(ip netip.Addr, loc Location) (string, bool) {
 	return "", false
 }
 
+// CountryAllowed reports whether the address is in an always allowed country.
+func (r Rules) CountryAllowed(loc Location) bool {
+	cc := loc.Effective()
+	return cc != "" && slices.Contains(r.AllowCountries, cc)
+}
+
 // Approval remembers what the user accepted on one channel.
 type Approval struct {
 	prefixes  map[netip.Prefix]bool
@@ -148,10 +155,14 @@ func (a *Approval) Remove(r Rules, ip netip.Addr) {
 }
 
 // Allows reports whether ip is acceptable. It does not look at Forbidden;
-// callers must check that first. A nil approval allows only trusted ranges.
+// callers must check that first. A nil approval allows only what the standing
+// rules allow: trusted ranges and always allowed countries.
 func (a *Approval) Allows(r Rules, ip netip.Addr, loc Location) bool {
 	ip = ip.Unmap()
 	if _, ok := contains(r.TrustRanges, ip); ok {
+		return true
+	}
+	if r.CountryAllowed(loc) {
 		return true
 	}
 	if a == nil {
@@ -202,4 +213,54 @@ func (a *Approval) Describe(r Rules) string {
 		}
 	}
 	return out
+}
+
+// Saved is an Approval in a form that can be stored.
+type Saved struct {
+	Prefixes  []netip.Prefix `json:"prefixes,omitempty"`
+	Countries []string       `json:"countries,omitempty"`
+	ASNs      []uint32       `json:"asns,omitempty"`
+}
+
+// Export returns the approval in a stable order.
+func (a *Approval) Export() Saved {
+	var s Saved
+	if a == nil {
+		return s
+	}
+	for p := range a.prefixes {
+		s.Prefixes = append(s.Prefixes, p)
+	}
+	slices.SortFunc(s.Prefixes, func(x, y netip.Prefix) int {
+		if c := x.Addr().Compare(y.Addr()); c != 0 {
+			return c
+		}
+		return x.Bits() - y.Bits()
+	})
+	for c := range a.countries {
+		s.Countries = append(s.Countries, c)
+	}
+	slices.Sort(s.Countries)
+	for n := range a.asns {
+		s.ASNs = append(s.ASNs, n)
+	}
+	slices.Sort(s.ASNs)
+	return s
+}
+
+// Import rebuilds an approval.
+func Import(s Saved) *Approval {
+	a := NewApproval()
+	for _, p := range s.Prefixes {
+		if p.IsValid() {
+			a.prefixes[p] = true
+		}
+	}
+	for _, c := range s.Countries {
+		a.countries[c] = true
+	}
+	for _, n := range s.ASNs {
+		a.asns[n] = true
+	}
+	return a
 }

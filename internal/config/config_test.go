@@ -2,6 +2,7 @@ package config
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,5 +62,40 @@ func TestParseRange(t *testing.T) {
 		if _, err := ParseRange(bad); err == nil {
 			t.Error("accepted", bad)
 		}
+	}
+}
+
+func TestAllowCountryAndGuard(t *testing.T) {
+	c, warns := Parse("block_country = ru\nallow_country = de, nl ru\nguard = \"C:\\Apps\\a.exe\"\nguard = c:\\apps\\A.EXE\nguard = C:\\Apps\\b.exe\n")
+	if !slices.Equal(c.AllowCountry, []string{"DE", "NL"}) {
+		t.Fatal(c.AllowCountry)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], "RU") {
+		t.Fatal(warns)
+	}
+	if !slices.Equal(c.Guard, []string{`C:\Apps\a.exe`, `C:\Apps\b.exe`}) {
+		t.Fatal(c.Guard)
+	}
+	if r := c.Rules(); !slices.Equal(r.AllowCountries, c.AllowCountry) {
+		t.Fatal(r)
+	}
+	again, warns := Parse(c.Render())
+	if len(warns) != 0 || !slices.Equal(again.AllowCountry, c.AllowCountry) || !slices.Equal(again.Guard, c.Guard) {
+		t.Fatal(warns, again.AllowCountry, again.Guard)
+	}
+}
+
+func TestProtectedSites(t *testing.T) {
+	c, warns := Parse("site = https://www.Example.org/x\nsite = example.org\nsite = mail.google.com\nsite = google.com\nsite = not a site\n")
+	if !slices.Equal(c.Sites, []string{"example.org", "mail.google.com"}) {
+		t.Fatal(c.Sites)
+	}
+	// google.com is needed by the checks, and one line is not a domain
+	if len(warns) != 2 {
+		t.Fatal(warns)
+	}
+	again, warns := Parse(c.Render())
+	if len(warns) != 0 || !slices.Equal(again.Sites, c.Sites) {
+		t.Fatal(warns, again.Sites)
 	}
 }

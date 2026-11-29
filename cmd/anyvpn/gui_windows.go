@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,11 +18,15 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 	"unsafe"
 
+	"anyvpn/internal/config"
 	"anyvpn/internal/geo"
+	"anyvpn/internal/policy"
+	"anyvpn/internal/sites"
 )
 
 // The vendor's links. The tags let the site count visits that come from the app.
@@ -42,7 +47,8 @@ type window struct {
 	state   uiState
 	shown   map[string]string
 	running bool
-	after   bool // started to take over after an update
+	after   bool                   // started to take over after an update
+	picked  atomic.Pointer[string] // protected program whose path is shown
 }
 
 var mainWindow = &window{shown: map[string]string{}}
@@ -75,8 +81,68 @@ func goGUI(action C.int, arg *C.wchar_t) {
 		go mainWindow.watch()
 		return
 	}
+	// Pure bookkeeping is done at once, in the order the user clicked. It may
+	// not take draw: render holds it while waiting for this thread.
+	switch action {
+	case C.UI_RANGE_FROM_ROWS:
+		showRange(text)
+		return
+	case C.UI_GUARD_PICKED:
+		go mainWindow.pick(text)
+		return
+	}
 	// never block the window's thread: the work updates the window itself
 	go mainWindow.do(int(action), text)
+}
+
+// rangeFromRows turns "size\nkey\nkey..." into the text of the range box and a
+// note about it. An empty range means there is none to offer.
+func rangeFromRows(text string) (ranges, hint string) {
+	f := strings.Fields(text)
+	if len(f) < 2 {
+		return "", ""
+	}
+	size, _ := strconv.Atoi(f[0])
+	var selected []netip.Prefix
+	for _, key := range f[1:] {
+		p, err := config.ParseRange(key)
+		if err != nil {
+			return "", err.Error()
+		}
+		selected = append(selected, p)
+	}
+	out, err := policy.BuildRanges(selected, policy.RangeSize(max(size, 0)))
+	if err != nil {
+		return "", err.Error()
+	}
+	var s []string
+	for _, p := range out {
+		s = append(s, p.String())
+	}
+	ranges = strings.Join(s, ", ")
+	return ranges, "Covers " + policy.SizeText(out) + ". Press “Always allow this range” to accept it."
+}
+
+// showRange fills the range box. It runs on the window's own thread.
+func showRange(text string) {
+	ranges, hint := rangeFromRows(text)
+	var r *C.wchar_t // nil leaves the box as it is
+	if ranges != "" {
+		r = wstr(ranges)
+	}
+	C.gui_range(r, wstr(hint))
+}
+
+// pick remembers which protected program was clicked, to show its full path.
+func (w *window) pick(index string) {
+	state, _ := w.current()
+	i, err := strconv.Atoi(index)
+	if err != nil || i < 0 || i >= len(state.Guard) {
+		return
+	}
+	w.picked.Store(&state.Guard[i])
+	w.setText(C.UI_INFO, "Selected: "+state.Guard[i])
+	w.forget("t" + strconv.Itoa(C.UI_INFO))
 }
 
 func (w *window) watch() {
@@ -102,7 +168,8 @@ func (w *window) watch() {
 	}
 }
 
-// start turns protection on if it is not running.
+// start turns protection on if the program is not running at all. A program
+// whose protection the user turned off stays off.
 func (w *window) start() {
 	if _, err := callDaemon("ping", ""); err == nil {
 		return
@@ -182,14 +249,22 @@ func (w *window) render(u uiState, running bool) {
 	}
 	text(C.UI_HEADLINE, u.Headline)
 	text(C.UI_DETAIL, u.Detail)
-	text(C.UI_INFO, u.Info)
+	info := u.Info
+	if p := w.picked.Load(); p != nil {
+		if slices.Contains(u.Guard, *p) {
+			info = "Selected: " + *p
+		} else {
+			w.picked.Store(nil)
+		}
+	}
+	text(C.UI_INFO, info)
 	warning := u.Warning
 	if u.Update.Message != "" && !u.Update.Busy && !u.Update.Installed {
 		warning = u.Update.Message // for example why an update failed
 	}
 	text(C.UI_WARNING, warning)
 	power := "Turn off"
-	if !running {
+	if !running || u.Standby {
 		power = "Turn on"
 	}
 	text(C.UI_POWER_BUTTON, power)
@@ -211,20 +286,33 @@ func (w *window) render(u uiState, running bool) {
 		}
 		return 0
 	}
-	if w.changed("enable", fmt.Sprint(running, u.Approve)) {
-		C.gui_enable(b2i(running), b2i(u.Approve))
+	if w.changed("enable", fmt.Sprint(running, u.Approve, u.Standby)) {
+		C.gui_enable(b2i(running), b2i(u.Approve), b2i(running && !u.Standby))
+	}
+	if running && w.changed("autostart", fmt.Sprint(u.Autostart)) {
+		C.gui_autostart(b2i(u.Autostart))
 	}
 	follow := slices.Index([]string{"ip", "country", "network"}, u.Follow)
 	if w.changed("follow", strconv.Itoa(follow)) {
 		C.gui_follow(C.int(follow))
 	}
 
-	var blocked []string
-	for _, c := range u.Blocked {
-		blocked = append(blocked, countryItem(c))
+	countries := func(key string, list C.int, codes []string) {
+		var items []string
+		for _, c := range codes {
+			items = append(items, countryItem(c))
+		}
+		if s := strings.Join(items, "\n"); w.changed(key, s) {
+			C.gui_list(list, wstr(s))
+		}
 	}
-	if list := strings.Join(blocked, "\n"); w.changed("blocked", list) {
-		C.gui_list(C.UI_LIST_BLOCKED, wstr(list))
+	countries("blocked", C.UI_LIST_BLOCKED, u.Blocked)
+	countries("always", C.UI_LIST_ALWAYS, u.Always)
+	if s := strings.Join(programNames(u.Guard), "\n"); w.changed("guard", s) {
+		C.gui_list(C.UI_LIST_GUARD, wstr(s))
+	}
+	if s := strings.Join(u.Sites, "\n"); w.changed("sites", s) {
+		C.gui_list(C.UI_LIST_SITES, wstr(s))
 	}
 	var rows strings.Builder
 	for _, x := range u.Rows {
@@ -233,6 +321,24 @@ func (w *window) render(u uiState, running bool) {
 	if w.changed("rows", rows.String()) {
 		C.gui_list(C.UI_LIST_ROWS, wstr(rows.String()))
 	}
+}
+
+// programNames is the short form of the protected programs, with the folder
+// added where two share a name.
+func programNames(paths []string) []string {
+	count := map[string]int{}
+	for _, p := range paths {
+		count[strings.ToLower(filepath.Base(p))]++
+	}
+	var out []string
+	for _, p := range paths {
+		name := filepath.Base(p)
+		if count[strings.ToLower(name)] > 1 {
+			name += "  (" + filepath.Base(filepath.Dir(p)) + ")"
+		}
+		out = append(out, clean(name))
+	}
+	return out
 }
 
 // command runs a command and shows why if it failed.
@@ -267,6 +373,7 @@ func (w *window) do(action int, arg string) {
 	}
 	if !w.action.TryLock() {
 		w.forget("follow") // a choice that is not carried out must not stay shown
+		w.forget("autostart")
 		return
 	}
 	defer w.action.Unlock()
@@ -287,11 +394,7 @@ func (w *window) do(action int, arg string) {
 		w.command("check", "")
 		w.forget("t" + strconv.Itoa(C.UI_INFO))
 	case C.UI_POWER:
-		if !running {
-			w.start()
-		} else if w.ask("Turn protection off?\n\nFrom then on nothing stops the Internet when your address changes.") {
-			w.command("stop", "")
-		}
+		w.power(state, running)
 	case C.UI_FOLLOW:
 		if i, err := strconv.Atoi(arg); err == nil && i >= 0 && i < 3 {
 			w.command("follow", []string{"ip", "country", "network"}[i])
@@ -303,35 +406,215 @@ func (w *window) do(action int, arg string) {
 		if state.Country == code {
 			text = "Your address is in " + geo.CountryName(code) + " right now.\n\nBlocking it will cut the Internet immediately. Continue?"
 		}
+		if slices.Contains(state.Always, code) {
+			text += "\n\nIt is removed from the always allowed countries."
+		}
 		if code != "" && w.ask(text) {
 			w.command("country", "block "+code)
 		}
 	case C.UI_DEL_COUNTRY:
-		if code := codeOf(arg); code != "" && w.ask("Allow addresses in "+geo.CountryName(code)+" again?") {
+		if code := codeOf(arg); code != "" && w.ask("Remove "+geo.CountryName(code)+" from the blocked countries?") {
 			w.command("country", "unblock "+code)
 		}
+	case C.UI_ADD_ALWAYS:
+		code := codeOf(arg)
+		text := "Always allow " + geo.CountryName(code) + "?\n\nAny address in this country gets Internet without being approved, " +
+			"and a block ends by itself when your address is there.\n\nNever add the country of your real connection."
+		if slices.Contains(state.Blocked, code) {
+			text += "\n\nIt is removed from the blocked countries."
+		}
+		if code != "" && w.ask(text) {
+			w.command("country", "allow "+code)
+		}
+	case C.UI_DEL_ALWAYS:
+		code := codeOf(arg)
+		text := "Stop always allowing " + geo.CountryName(code) + "?"
+		if code != "" && state.Country == code {
+			text += "\n\nYour address is there now; the Internet is blocked unless it was approved."
+		}
+		if code != "" && w.ask(text) {
+			w.command("country", "unallow "+code)
+		}
 	case C.UI_ROW_ALLOW:
-		w.command("history", "allow "+arg)
+		w.rows("allow", strings.Fields(arg), state)
 	case C.UI_ROW_BLOCK:
-		if arg != state.Current || w.ask(arg+" is the address in use now.\n\nThe Internet will be cut immediately. Continue?") {
-			w.command("history", "block "+arg)
-		}
+		w.rows("block", strings.Fields(arg), state)
 	case C.UI_ROW_REMOVE:
-		if arg != state.Current || w.ask(arg+" is the address in use now.\n\nRemoving it can block the Internet. Continue?") {
-			w.command("history", "remove "+arg)
-		}
+		w.rows("remove", strings.Fields(arg), state)
 	case C.UI_ADD_RANGE:
-		w.command("history", "allow "+strings.TrimSpace(arg))
+		w.addRanges(arg)
 	case C.UI_PROGRAMS:
 		w.programs(state.Allowed)
+	case C.UI_ADD_GUARD:
+		w.addGuard(state)
+	case C.UI_DEL_GUARD:
+		if i, err := strconv.Atoi(arg); err == nil && i >= 0 && i < len(state.Guard) {
+			path := state.Guard[i]
+			if w.ask("Stop protecting " + filepath.Base(path) + "?\n\n" + path +
+				"\n\nIt may then use the Internet also while protection is off.") {
+				w.command("guard-remove", path)
+			}
+		}
+	case C.UI_ADD_SITE:
+		w.addSite(arg, state)
+	case C.UI_DEL_SITE:
+		if arg != "" && w.ask("Stop protecting "+arg+"?\n\nIt may then open also while protection is off.") {
+			w.command("site-remove", arg)
+		}
+	case C.UI_AUTOSTART:
+		if arg == "on" && state.Unsafe && !w.ask(unsafeFolderText) {
+			return
+		}
+		w.command("autostart", arg)
+		w.forget("autostart")
 	case C.UI_CHECK_UPDATE:
-		if !running {
+		if !running || state.Standby {
 			w.tell("Turn protection on first; updates are checked only while protected.")
 		} else if r, ok := w.command("update-check", ""); ok {
 			w.tell(r.Text)
 		}
 	case C.UI_UPDATE:
 		w.update(state.Update)
+	}
+}
+
+// power turns protection on or off. The program hands over to a new process,
+// which is waited for.
+func (w *window) power(state uiState, running bool) {
+	wait := func(want string) {
+		for i := 0; i < 60; i++ {
+			time.Sleep(250 * time.Millisecond)
+			if r, err := callDaemon("ping", ""); err == nil && r.Text == want {
+				return
+			}
+		}
+	}
+	switch {
+	case !running:
+		w.start()
+	case state.Standby:
+		w.setText(C.UI_HEADLINE, "Turning protection on…")
+		if _, ok := w.command("start", ""); ok {
+			wait("on")
+		}
+	case w.ask(turnOffText):
+		if _, ok := w.command("stop", ""); ok {
+			wait("off")
+		}
+	}
+}
+
+// rows applies one decision to every selected address.
+func (w *window) rows(verb string, keys []string, state uiState) {
+	if len(keys) == 0 {
+		return
+	}
+	if slices.Contains(keys, state.Current) && !state.Standby {
+		question := map[string]string{
+			"block":  " is the address in use now.\n\nThe Internet will be cut immediately. Continue?",
+			"remove": " is the address in use now.\n\nRemoving it can block the Internet. Continue?",
+		}[verb]
+		if question != "" && !w.ask(state.Current+question) {
+			return
+		}
+	}
+	for _, key := range keys {
+		if _, ok := w.command("history", verb+" "+key); !ok {
+			return
+		}
+	}
+}
+
+// addRanges accepts one range or address, or several separated by commas.
+func (w *window) addRanges(text string) {
+	list := strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\t' })
+	var ranges []netip.Prefix
+	for _, s := range list {
+		p, err := config.ParseRange(s)
+		if err != nil {
+			w.tell(err.Error())
+			return
+		}
+		ranges = append(ranges, p)
+	}
+	if len(ranges) > 1 || (len(ranges) == 1 && !ranges[0].IsSingleIP()) {
+		if !w.ask("Always allow " + strings.Join(list, ", ") + "?\n\n" + policy.SizeText(ranges) +
+			" get Internet without being approved.") {
+			return
+		}
+	}
+	for _, s := range list {
+		if _, ok := w.command("history", "allow "+s); !ok {
+			return
+		}
+	}
+}
+
+// addGuard offers running programs and the file chooser.
+func (w *window) addGuard(state uiState) {
+	r, ok := w.command("procs", "")
+	if !ok {
+		return
+	}
+	lines := []string{"i\tChoose program files…", "s\t", "h\tOr one that is using the network now:"}
+	paths := []string{"browse", "", ""}
+	for _, line := range strings.Split(r.Text, "\n") {
+		path, _, ok := strings.Cut(line, "\t")
+		if !ok || containsPath(state.Guard, path) || containsPath(state.Allowed, path) || len(paths) > 33 {
+			continue
+		}
+		lines = append(lines, "i\t"+programLabel(path))
+		paths = append(paths, path)
+	}
+	n := int(C.gui_menu(wstr(strings.Join(lines, "\n")), C.UI_AT_GUARD))
+	if n < 1 || n > len(paths) || paths[n-1] == "" {
+		return
+	}
+	chosen := []string{paths[n-1]}
+	if chosen[0] == "browse" {
+		chosen = browsePrograms()
+	} else if !w.ask("Let " + filepath.Base(chosen[0]) + " use the Internet only while protected?\n\n" + chosen[0]) {
+		return
+	}
+	added := 0
+	for _, path := range chosen {
+		if _, ok := w.command("guard-add", path); ok {
+			added++
+		}
+	}
+	if added > 0 && len(state.Guard)+len(state.Sites) == 0 {
+		w.offerAutostart(state)
+	}
+}
+
+// addSite protects the domain typed into the box.
+func (w *window) addSite(text string, state uiState) {
+	domain, err := sites.Normalize(text)
+	if err != nil {
+		w.tell(err.Error())
+		return
+	}
+	if !w.ask("Let " + domain + " and its subdomains open only while protected?\n\n" +
+		"In every browser and program on this PC it stays blocked unless protection is on and shows Protected, " +
+		"also while this app is closed.") {
+		return
+	}
+	if _, ok := w.command("site-add", domain); ok && len(state.Guard)+len(state.Sites) == 0 {
+		w.offerAutostart(state)
+	}
+}
+
+// offerAutostart is asked once, when the first program or site is protected.
+func (w *window) offerAutostart(state uiState) {
+	if state.Autostart {
+		return
+	}
+	if w.ask("Added. It stays blocked even while AnyVPN Kill Switch is closed.\n\n" +
+		"Start AnyVPN Kill Switch with Windows, so that it keeps watch from the beginning and tells you why something is blocked?") {
+		if !state.Unsafe || w.ask(unsafeFolderText) {
+			w.command("autostart", "on")
+			w.forget("autostart")
+		}
 	}
 }
 
@@ -345,7 +628,7 @@ func (w *window) forget(key string) {
 func (w *window) update(u uiUpdate) {
 	switch {
 	case u.Installed:
-		if !w.ask("Restart protection now to use the new version?\n\nThe Internet stays closed until you approve your address again.") {
+		if !w.ask("Restart protection now to use the new version?\n\nThe Internet stays closed until your accepted address is verified again.") {
 			return
 		}
 		if _, ok := w.command("restart", ""); !ok {
@@ -431,7 +714,7 @@ func (w *window) programs(allowed []string) {
 		}
 		add("i", text, e)
 	}
-	n := int(C.gui_menu(wstr(strings.Join(lines, "\n"))))
+	n := int(C.gui_menu(wstr(strings.Join(lines, "\n")), C.UI_AT_VPN))
 	if n < 1 || n > len(entries) || entries[n-1].path == "" {
 		return
 	}

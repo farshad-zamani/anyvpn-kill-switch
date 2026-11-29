@@ -6,6 +6,8 @@
 #endif
 #include <windows.h>
 #include <commctrl.h>
+#include <commdlg.h>
+#include <objbase.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -15,25 +17,30 @@ extern void goGUI(int action, wchar_t *arg);
 
 #define CLASS_NAME L"AnyVPNMain"
 #define TITLE L"AnyVPN Kill Switch"
-#define WIN_W 860
-#define WIN_H 604
+#define WIN_W 1080
+#define WIN_H 640
 #define HEADER_H 84
-#define FOOTER_Y 544
+#define FOOTER_Y 580
 
-#define WM_G_TEXT   (WM_APP + 20)
-#define WM_G_COLOR  (WM_APP + 21)
-#define WM_G_LIST   (WM_APP + 22)
-#define WM_G_ENABLE (WM_APP + 23)
-#define WM_G_FOLLOW (WM_APP + 24)
-#define WM_G_ASK    (WM_APP + 25)
-#define WM_G_MENU   (WM_APP + 26)
-#define WM_G_CLOSE  (WM_APP + 27)
+#define WM_G_TEXT      (WM_APP + 20)
+#define WM_G_COLOR     (WM_APP + 21)
+#define WM_G_LIST      (WM_APP + 22)
+#define WM_G_ENABLE    (WM_APP + 23)
+#define WM_G_FOLLOW    (WM_APP + 24)
+#define WM_G_ASK       (WM_APP + 25)
+#define WM_G_MENU      (WM_APP + 26)
+#define WM_G_CLOSE     (WM_APP + 27)
+#define WM_G_AUTOSTART (WM_APP + 28)
+#define WM_G_RANGE     (WM_APP + 29)
+#define WM_G_BROWSE    (WM_APP + 30)
 
 enum {
     ID_APPROVE = 101, ID_BLOCK, ID_CHECK, ID_PROGRAMS, ID_FOLLOW, ID_POWER, ID_UPDATE,
     ID_BLOCKED, ID_COUNTRY, ID_ADD_COUNTRY, ID_DEL_COUNTRY,
-    ID_ROWS, ID_ROW_ALLOW, ID_ROW_BLOCK, ID_ROW_REMOVE, ID_RANGE, ID_ADD_RANGE,
-    ID_INFO, ID_WARNING, ID_FOOT_SITE, ID_FOOT_CONTACT, ID_FOOT_VERSION
+    ID_ALWAYS, ID_ALWAYS_COUNTRY, ID_ADD_ALWAYS, ID_DEL_ALWAYS,
+    ID_ROWS, ID_ROW_ALLOW, ID_ROW_BLOCK, ID_ROW_REMOVE, ID_RANGE_SIZE, ID_RANGE, ID_ADD_RANGE, ID_RANGE_HINT,
+    ID_GUARD, ID_ADD_GUARD, ID_DEL_GUARD, ID_SITES, ID_SITE, ID_ADD_SITE, ID_DEL_SITE, ID_AUTOSTART,
+    ID_HINT, ID_INFO, ID_WARNING, ID_FOOT_SITE, ID_FOOT_CONTACT, ID_FOOT_VERSION
 };
 
 static HWND wnd;
@@ -42,9 +49,11 @@ static int dpi = 96;
 static HFONT font, fontSmall, fontTitle, fontDetail;
 static HBRUSH white, footer;
 static HBITMAP mark;
+static HICON bigIcons[4], smallIcons[4];
 static int headerColor;
 static wchar_t headline[160] = L"Starting", detail[600] = L"";
-static int running, canApprove, rowSelected, blockedSelected;
+static int running, canApprove, protecting, rowsSelected, blockedSelected, alwaysSelected, guardSelected, siteSelected;
+static int filling; /* the list is being rewritten: selection changes are not the user's */
 
 #define S(v) MulDiv((v), dpi, 96)
 
@@ -70,6 +79,20 @@ static void link(const wchar_t *text, int x, int y, int w, int h, int id, HFONT 
     make(WC_LINK, text, WS_TABSTOP, 0, x, y, w, h, id, f);
 }
 
+static void group(const wchar_t *text, int x, int y, int w, int h) {
+    make(L"BUTTON", text, BS_GROUPBOX, 0, x, y, w, h, 0, font);
+}
+
+static void listbox(int x, int y, int w, int h, int id) {
+    make(L"LISTBOX", L"", WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, WS_EX_CLIENTEDGE,
+         x, y, w, h, id, font);
+}
+
+static void combo(int x, int y, int w, int id, const wchar_t *cue) {
+    make(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, x, y, w, 320, id, font);
+    if (cue) SendMessageW(item(id), CB_SETCUEBANNER, 0, (LPARAM)cue);
+}
+
 static void column(HWND list, int i, const wchar_t *name, int width) {
     LVCOLUMNW c;
     memset(&c, 0, sizeof c);
@@ -80,7 +103,7 @@ static void column(HWND list, int i, const wchar_t *name, int width) {
 }
 
 static void create_controls(const wchar_t *version) {
-    button(L"", 640, 27, 204, 30, ID_UPDATE);
+    button(L"", WIN_W - 220, 27, 204, 30, ID_UPDATE);
     ShowWindow(item(ID_UPDATE), SW_HIDE);
 
     button(L"Approve address", 16, 96, 132, 30, ID_APPROVE);
@@ -88,87 +111,165 @@ static void create_controls(const wchar_t *version) {
     button(L"Check now", 260, 96, 100, 30, ID_CHECK);
     button(L"VPN program \x25BE", 366, 96, 120, 30, ID_PROGRAMS);
     label(L"Accept:", 500, 103, 50, 18, 0, font);
-    make(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, 0, 550, 99, 170, 200, ID_FOLLOW, font);
+    make(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, 0, 550, 99, 180, 200, ID_FOLLOW, font);
     SendMessageW(item(ID_FOLLOW), CB_ADDSTRING, 0, (LPARAM)L"Only this address");
     SendMessageW(item(ID_FOLLOW), CB_ADDSTRING, 0, (LPARAM)L"Same country");
     SendMessageW(item(ID_FOLLOW), CB_ADDSTRING, 0, (LPARAM)L"Same country + provider");
-    button(L"Turn off", 730, 96, 114, 30, ID_POWER);
+    button(L"Turn off", WIN_W - 130, 96, 114, 30, ID_POWER);
 
-    make(L"BUTTON", L"No Internet from these countries", BS_GROUPBOX, 0, 16, 138, 244, 332, 0, font);
-    make(L"LISTBOX", L"", WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, WS_EX_CLIENTEDGE,
-         26, 160, 224, 232, ID_BLOCKED, font);
-    make(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, 26, 401, 156, 320, ID_COUNTRY, font);
-    SendMessageW(item(ID_COUNTRY), CB_SETCUEBANNER, 0, (LPARAM)L"Choose a country" L"\x2026");
-    button(L"Block", 188, 400, 62, 26, ID_ADD_COUNTRY);
-    button(L"Allow selected country again", 26, 434, 224, 28, ID_DEL_COUNTRY);
+    /* countries */
+    group(L"No Internet from these countries", 16, 138, 240, 170);
+    listbox(26, 158, 220, 82, ID_BLOCKED);
+    combo(26, 248, 150, ID_COUNTRY, L"Choose a country" L"\x2026");
+    button(L"Block", 182, 247, 64, 26, ID_ADD_COUNTRY);
+    button(L"Remove selected", 26, 277, 220, 26, ID_DEL_COUNTRY);
 
-    make(L"BUTTON", L"Accepted addresses", BS_GROUPBOX, 0, 270, 138, 574, 332, 0, font);
-    HWND rows = make(WC_LISTVIEW, L"", WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, WS_EX_CLIENTEDGE,
-                     280, 160, 554, 232, ID_ROWS, font);
+    group(L"Always allow these countries", 16, 316, 240, 170);
+    listbox(26, 336, 220, 82, ID_ALWAYS);
+    combo(26, 426, 150, ID_ALWAYS_COUNTRY, L"Choose a country" L"\x2026");
+    button(L"Allow", 182, 425, 64, 26, ID_ADD_ALWAYS);
+    button(L"Remove selected", 26, 455, 220, 26, ID_DEL_ALWAYS);
+
+    /* addresses */
+    group(L"Accepted addresses", 266, 138, 578, 348);
+    HWND rows = make(WC_LISTVIEW, L"", WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS, WS_EX_CLIENTEDGE,
+                     276, 158, 558, 206, ID_ROWS, font);
     SendMessageW(rows, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
     column(rows, 0, L"Address", 112);
-    column(rows, 1, L"Country", 90);
-    column(rows, 2, L"Provider", 152);
-    column(rows, 3, L"Status", 98);
-    column(rows, 4, L"Last used", 80);
-    button(L"Always allow", 280, 400, 108, 26, ID_ROW_ALLOW);
-    button(L"Never allow", 394, 400, 108, 26, ID_ROW_BLOCK);
-    button(L"Remove", 508, 400, 90, 26, ID_ROW_REMOVE);
-    make(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, 280, 436, 250, 24, ID_RANGE, font);
-    SendMessageW(item(ID_RANGE), EM_SETCUEBANNER, TRUE, (LPARAM)L"Address or range, e.g. 203.0.113.0/24");
-    button(L"Always allow this", 536, 435, 130, 26, ID_ADD_RANGE);
+    column(rows, 1, L"Country", 82);
+    column(rows, 2, L"Provider", 134);
+    column(rows, 3, L"Status", 112);
+    column(rows, 4, L"Last used", 96);
+    button(L"Always allow", 276, 372, 108, 26, ID_ROW_ALLOW);
+    button(L"Never allow", 390, 372, 108, 26, ID_ROW_BLOCK);
+    button(L"Remove", 504, 372, 90, 26, ID_ROW_REMOVE);
+    label(L"Ctrl or Shift selects several", 606, 378, 200, 16, ID_HINT, fontSmall);
 
-    label(L"", 18, 482, 826, 18, ID_INFO, fontSmall);
-    label(L"", 18, 504, 826, 34, ID_WARNING, font);
+    label(L"Range from the selected rows:", 276, 413, 170, 18, 0, font);
+    make(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, 0, 448, 409, 386, 200, ID_RANGE_SIZE, font);
+    SendMessageW(item(ID_RANGE_SIZE), CB_ADDSTRING, 0, (LPARAM)L"256 addresses around each (/24)");
+    SendMessageW(item(ID_RANGE_SIZE), CB_ADDSTRING, 0, (LPARAM)L"65,536 addresses around each (/16)");
+    SendMessageW(item(ID_RANGE_SIZE), CB_ADDSTRING, 0, (LPARAM)L"Just wide enough for all selected");
+    SendMessageW(item(ID_RANGE_SIZE), CB_SETCURSEL, 0, 0);
+    make(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, 276, 440, 384, 24, ID_RANGE, font);
+    SendMessageW(item(ID_RANGE), EM_SETCUEBANNER, TRUE, (LPARAM)L"Select rows above, or type e.g. 203.0.113.0/24");
+    button(L"Always allow this range", 666, 439, 168, 26, ID_ADD_RANGE);
+    label(L"", 276, 467, 558, 16, ID_RANGE_HINT, fontSmall);
 
-    link(L"Made by CloudTart  \x00B7  <a>cloudtart.com</a>", 64, 554, 560, 19, ID_FOOT_SITE, font);
+    /* what works only while protected */
+    group(L"Programs only while protected", 854, 138, 210, 170);
+    listbox(864, 158, 190, 82, ID_GUARD);
+    button(L"Add programs\x2026 \x25BE", 864, 247, 190, 26, ID_ADD_GUARD);
+    button(L"Remove selected", 864, 277, 190, 26, ID_DEL_GUARD);
+
+    group(L"Sites only while protected", 854, 316, 210, 170);
+    listbox(864, 336, 190, 82, ID_SITES);
+    make(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, 864, 426, 126, 24, ID_SITE, font);
+    SendMessageW(item(ID_SITE), EM_SETCUEBANNER, TRUE, (LPARAM)L"example.com");
+    button(L"Add site", 996, 425, 58, 26, ID_ADD_SITE);
+    button(L"Remove selected", 864, 455, 190, 26, ID_DEL_SITE);
+
+    make(L"BUTTON", L"Start with Windows and protect the Internet from the beginning", WS_TABSTOP | BS_CHECKBOX, 0,
+         18, 494, 520, 20, ID_AUTOSTART, font);
+    label(L"", 18, 520, WIN_W - 36, 18, ID_INFO, fontSmall);
+    label(L"", 18, 542, WIN_W - 36, 34, ID_WARNING, font);
+
+    link(L"Made by CloudTart  \x00B7  <a>cloudtart.com</a>", 64, 590, 560, 19, ID_FOOT_SITE, font);
     link(L"Web Design \x00B7 SEO \x00B7 Digital Marketing  \x2014  Need a website or better Google rankings? <a>Talk to CloudTart.</a>",
-         64, 576, 640, 19, ID_FOOT_CONTACT, fontSmall);
+         64, 612, 700, 19, ID_FOOT_CONTACT, fontSmall);
     wchar_t v[160];
     _snwprintf(v, 159, L"v%ls  \x00B7  <a>Check for updates</a>", version);
     v[159] = 0;
-    link(v, 700, 554, 150, 19, ID_FOOT_VERSION, fontSmall);
+    link(v, WIN_W - 170, 590, 156, 19, ID_FOOT_VERSION, fontSmall);
 }
 
 static void enable_controls(void) {
-    EnableWindow(item(ID_APPROVE), running && canApprove);
-    EnableWindow(item(ID_BLOCK), running);
-    EnableWindow(item(ID_CHECK), running);
+    EnableWindow(item(ID_APPROVE), protecting && canApprove);
+    EnableWindow(item(ID_BLOCK), protecting);
+    EnableWindow(item(ID_CHECK), protecting);
     EnableWindow(item(ID_PROGRAMS), running);
     EnableWindow(item(ID_FOLLOW), running);
     EnableWindow(item(ID_COUNTRY), running);
     EnableWindow(item(ID_ADD_COUNTRY), running);
     EnableWindow(item(ID_DEL_COUNTRY), running && blockedSelected);
-    EnableWindow(item(ID_ROW_ALLOW), running && rowSelected);
-    EnableWindow(item(ID_ROW_BLOCK), running && rowSelected);
-    EnableWindow(item(ID_ROW_REMOVE), running && rowSelected);
+    EnableWindow(item(ID_ALWAYS_COUNTRY), running);
+    EnableWindow(item(ID_ADD_ALWAYS), running);
+    EnableWindow(item(ID_DEL_ALWAYS), running && alwaysSelected);
+    EnableWindow(item(ID_ROW_ALLOW), running && rowsSelected);
+    EnableWindow(item(ID_ROW_BLOCK), running && rowsSelected);
+    EnableWindow(item(ID_ROW_REMOVE), running && rowsSelected);
+    EnableWindow(item(ID_RANGE_SIZE), running);
     EnableWindow(item(ID_RANGE), running);
     EnableWindow(item(ID_ADD_RANGE), running);
+    EnableWindow(item(ID_ADD_GUARD), running);
+    EnableWindow(item(ID_DEL_GUARD), running && guardSelected);
+    EnableWindow(item(ID_SITE), running);
+    EnableWindow(item(ID_ADD_SITE), running);
+    EnableWindow(item(ID_DEL_SITE), running && siteSelected);
+    EnableWindow(item(ID_AUTOSTART), running);
 }
 
-static void selected_row(wchar_t *out, int cap) {
+static void emit(int action, const wchar_t *arg) { goGUI(action, (wchar_t *)arg); }
+
+/* The first column of every selected row, one per line, after the lines already
+   in out. Returns the number of rows. */
+static int selected_rows(wchar_t *out, int cap) {
     HWND list = item(ID_ROWS);
-    out[0] = 0;
-    int i = (int)SendMessageW(list, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
-    if (i < 0) return;
-    LVITEMW it;
-    memset(&it, 0, sizeof it);
-    it.pszText = out;
-    it.cchTextMax = cap;
-    SendMessageW(list, LVM_GETITEMTEXTW, i, (LPARAM)&it);
+    int n = 0, used = (int)wcslen(out), i = -1;
+    while ((i = (int)SendMessageW(list, LVM_GETNEXTITEM, (WPARAM)i, LVNI_SELECTED)) >= 0) {
+        wchar_t key[128] = L"";
+        LVITEMW it;
+        memset(&it, 0, sizeof it);
+        it.pszText = key;
+        it.cchTextMax = 128;
+        SendMessageW(list, LVM_GETITEMTEXTW, i, (LPARAM)&it);
+        int len = (int)wcslen(key);
+        if (!len || used + len + 2 >= cap) continue;
+        wcscpy(out + used, key);
+        used += len;
+        out[used++] = L'\n';
+        out[used] = 0;
+        n++;
+    }
+    return n;
+}
+
+#define ROWS_TEXT 16384
+
+static void send_rows(int action, const wchar_t *first) {
+    static wchar_t text[ROWS_TEXT];
+    _snwprintf(text, ROWS_TEXT - 1, L"%ls", first);
+    text[ROWS_TEXT - 1] = 0;
+    if (selected_rows(text, ROWS_TEXT) > 0) emit(action, text);
+}
+
+/* Builds the range box from the selected rows. */
+static void range_from_rows(void) {
+    wchar_t head[16];
+    _snwprintf(head, 15, L"%d\n", (int)SendMessageW(item(ID_RANGE_SIZE), CB_GETCURSEL, 0, 0));
+    head[15] = 0;
+    send_rows(UI_RANGE_FROM_ROWS, head);
+}
+
+static void rows_changed(void) {
+    rowsSelected = SendMessageW(item(ID_ROWS), LVM_GETSELECTEDCOUNT, 0, 0) > 0;
+    enable_controls();
 }
 
 /* lines of tab separated fields: address, country, provider, status, last used */
 static void fill_rows(const wchar_t *text) {
     HWND list = item(ID_ROWS);
-    wchar_t keep[128];
-    selected_row(keep, 128);
+    static wchar_t keep[ROWS_TEXT];
+    keep[0] = L'\n';
+    keep[1] = 0;
+    selected_rows(keep, ROWS_TEXT);
     int top = (int)SendMessageW(list, LVM_GETTOPINDEX, 0, 0);
     int page = (int)SendMessageW(list, LVM_GETCOUNTPERPAGE, 0, 0);
+    filling = 1;
     SendMessageW(list, WM_SETREDRAW, FALSE, 0);
     SendMessageW(list, LVM_DELETEALLITEMS, 0, 0);
     wchar_t *copy = _wcsdup(text);
-    int row = 0, reselect = -1;
+    int row = 0;
     for (wchar_t *line = copy; line && *line; row++) {
         wchar_t *next = wcschr(line, L'\n');
         if (next) *next++ = 0;
@@ -183,31 +284,36 @@ static void fill_rows(const wchar_t *text) {
             it.iSubItem = col;
             it.pszText = field;
             SendMessageW(list, col == 0 ? LVM_INSERTITEMW : LVM_SETITEMW, 0, (LPARAM)&it);
-            if (col == 0 && keep[0] && wcscmp(keep, field) == 0) reselect = row;
+            if (col == 0) {
+                wchar_t key[132];
+                _snwprintf(key, 131, L"\n%ls\n", field);
+                key[131] = 0;
+                if (wcsstr(keep, key)) {
+                    LVITEMW s;
+                    memset(&s, 0, sizeof s);
+                    s.stateMask = s.state = LVIS_SELECTED;
+                    SendMessageW(list, LVM_SETITEMSTATE, row, (LPARAM)&s);
+                }
+            }
             field = tab;
         }
         line = next;
     }
     free(copy);
-    if (reselect >= 0) {
-        LVITEMW it;
-        memset(&it, 0, sizeof it);
-        it.stateMask = it.state = LVIS_SELECTED | LVIS_FOCUSED;
-        SendMessageW(list, LVM_SETITEMSTATE, reselect, (LPARAM)&it);
-    }
-    rowSelected = reselect >= 0;
     if (top > 0 && page > 0 && row > 0)
         SendMessageW(list, LVM_ENSUREVISIBLE, top + page - 1 < row ? top + page - 1 : row - 1, FALSE);
     SendMessageW(list, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(list, NULL, TRUE);
-    enable_controls();
+    filling = 0;
+    rows_changed();
 }
 
 /* one entry per line, into a list box or combo box */
 static void fill_strings(HWND list, UINT reset, UINT add, UINT getCur, UINT getText, UINT setCur, const wchar_t *text) {
-    wchar_t keep[200] = L"";
+    wchar_t keep[600] = L"";
     int i = (int)SendMessageW(list, getCur, 0, 0);
-    if (i >= 0) SendMessageW(list, getText, i, (LPARAM)keep);
+    if (i >= 0 && SendMessageW(list, getText == LB_GETTEXT ? LB_GETTEXTLEN : CB_GETLBTEXTLEN, i, 0) < 599)
+        SendMessageW(list, getText, i, (LPARAM)keep);
     SendMessageW(list, reset, 0, 0);
     wchar_t *copy = _wcsdup(text);
     for (wchar_t *line = copy; line && *line;) {
@@ -218,6 +324,12 @@ static void fill_strings(HWND list, UINT reset, UINT add, UINT getCur, UINT getT
         line = next;
     }
     free(copy);
+}
+
+static void fill_listbox(int id, int *selected, const wchar_t *text) {
+    fill_strings(item(id), LB_RESETCONTENT, LB_ADDSTRING, LB_GETCURSEL, LB_GETTEXT, LB_SETCURSEL, text);
+    *selected = SendMessageW(item(id), LB_GETCURSEL, 0, 0) >= 0;
+    enable_controls();
 }
 
 static void set_text(int field, const wchar_t *text) {
@@ -237,6 +349,12 @@ static void set_text(int field, const wchar_t *text) {
     InvalidateRect(wnd, &r, FALSE);
 }
 
+/* The title bar and task bar icon follow the state, like the tray icon. */
+static void set_icons(int color) {
+    SendMessageW(wnd, WM_SETICON, ICON_SMALL, (LPARAM)smallIcons[color & 3]);
+    SendMessageW(wnd, WM_SETICON, ICON_BIG, (LPARAM)bigIcons[color & 3]);
+}
+
 static void paint(HWND h) {
     static const COLORREF colors[4] = {RGB(95, 99, 104), RGB(21, 128, 67), RGB(168, 118, 0), RGB(185, 36, 36)};
     PAINTSTRUCT ps;
@@ -247,7 +365,7 @@ static void paint(HWND h) {
     DeleteObject(b);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(255, 255, 255));
-    int right = IsWindowVisible(item(ID_UPDATE)) ? 628 : 844;
+    int right = IsWindowVisible(item(ID_UPDATE)) ? WIN_W - 232 : WIN_W - 16;
     HGDIOBJ old = SelectObject(dc, fontTitle);
     RECT t = {S(18), S(10), S(right), S(48)};
     DrawTextW(dc, headline, -1, &t, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -278,7 +396,7 @@ static void paint(HWND h) {
     EndPaint(h, &ps);
 }
 
-static int show_menu(const wchar_t *text) {
+static int show_menu(const wchar_t *text, int at) {
     HMENU m = CreatePopupMenu();
     wchar_t *copy = _wcsdup(text);
     int n = 0;
@@ -295,16 +413,53 @@ static int show_menu(const wchar_t *text) {
     }
     free(copy);
     RECT r;
-    GetWindowRect(item(ID_PROGRAMS), &r);
-    int chosen = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, r.left, r.bottom, 0, wnd, NULL);
+    GetWindowRect(item(at == UI_AT_GUARD ? ID_ADD_GUARD : ID_PROGRAMS), &r);
+    int chosen = TrackPopupMenu(m, TPM_RETURNCMD | (at == UI_AT_GUARD ? TPM_RIGHTALIGN : TPM_LEFTALIGN) | TPM_TOPALIGN,
+                                at == UI_AT_GUARD ? r.right : r.left, r.bottom, 0, wnd, NULL);
     DestroyMenu(m);
     return chosen;
 }
 
-static void emit(int action, const wchar_t *arg) { goGUI(action, (wchar_t *)arg); }
+struct browse { wchar_t *out; int cap; };
+
+/* Lets the user choose one or more program files; out gets one path per line. */
+static int browse_programs(struct browse *b) {
+    static wchar_t files[32768];
+    files[0] = 0;
+    OPENFILENAMEW o;
+    memset(&o, 0, sizeof o);
+    o.lStructSize = sizeof o;
+    o.hwndOwner = wnd;
+    o.lpstrFilter = L"Programs (*.exe)\0*.exe\0";
+    o.lpstrFile = files;
+    o.nMaxFile = 32768;
+    o.lpstrTitle = L"Choose the programs that may use the Internet only while protected";
+    o.Flags = OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
+              OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
+    b->out[0] = 0;
+    if (!GetOpenFileNameW(&o)) return 0;
+    /* one file: the whole path. Several: the folder, then the names. */
+    wchar_t *name = files + wcslen(files) + 1;
+    int used = 0, n = 0;
+    if (!*name) {
+        _snwprintf(b->out, b->cap - 1, L"%ls\n", files);
+        b->out[b->cap - 1] = 0;
+        return 1;
+    }
+    size_t dirLen = wcslen(files);
+    const wchar_t *sep = dirLen && files[dirLen - 1] == L'\\' ? L"" : L"\\";
+    for (; *name; name += wcslen(name) + 1) {
+        int w = _snwprintf(b->out + used, b->cap - used - 1, L"%ls%ls%ls\n", files, sep, name);
+        if (w < 0) break;
+        used += w;
+        n++;
+    }
+    b->out[used] = 0;
+    return n;
+}
 
 static void command(int id, int code) {
-    wchar_t text[300] = L"";
+    wchar_t text[700] = L"";
     switch (id) {
     case ID_APPROVE: emit(UI_APPROVE, L""); break;
     case ID_BLOCK: emit(UI_BLOCK, L""); break;
@@ -312,43 +467,88 @@ static void command(int id, int code) {
     case ID_PROGRAMS: emit(UI_PROGRAMS, L""); break;
     case ID_POWER: emit(UI_POWER, L""); break;
     case ID_UPDATE: emit(UI_UPDATE, L""); break;
+    case ID_ADD_GUARD: emit(UI_ADD_GUARD, L""); break;
+    case ID_AUTOSTART:
+        emit(UI_AUTOSTART, SendMessageW(item(ID_AUTOSTART), BM_GETCHECK, 0, 0) == BST_CHECKED ? L"off" : L"on");
+        break;
     case ID_FOLLOW:
         if (code == CBN_SELCHANGE) {
             _snwprintf(text, 8, L"%d", (int)SendMessageW(item(ID_FOLLOW), CB_GETCURSEL, 0, 0));
             emit(UI_FOLLOW, text);
         }
         break;
+    case ID_RANGE_SIZE:
+        if (code == CBN_SELCHANGE) range_from_rows();
+        break;
     case ID_BLOCKED:
+    case ID_ALWAYS:
+    case ID_GUARD:
+    case ID_SITES:
         if (code == LBN_SELCHANGE) {
-            blockedSelected = SendMessageW(item(ID_BLOCKED), LB_GETCURSEL, 0, 0) >= 0;
+            int sel = (int)SendMessageW(item(id), LB_GETCURSEL, 0, 0);
+            if (id == ID_BLOCKED) blockedSelected = sel >= 0;
+            if (id == ID_ALWAYS) alwaysSelected = sel >= 0;
+            if (id == ID_SITES) siteSelected = sel >= 0;
+            if (id == ID_GUARD) {
+                guardSelected = sel >= 0;
+                _snwprintf(text, 16, L"%d", sel);
+                if (sel >= 0) emit(UI_GUARD_PICKED, text); /* show the full path */
+            }
             enable_controls();
         }
         break;
-    case ID_ADD_COUNTRY: {
-        int i = (int)SendMessageW(item(ID_COUNTRY), CB_GETCURSEL, 0, 0);
-        if (i >= 0 && SendMessageW(item(ID_COUNTRY), CB_GETLBTEXTLEN, i, 0) < 299) {
-            SendMessageW(item(ID_COUNTRY), CB_GETLBTEXT, i, (LPARAM)text);
-            emit(UI_ADD_COUNTRY, text);
+    case ID_ADD_COUNTRY:
+    case ID_ADD_ALWAYS: {
+        HWND c = item(id == ID_ADD_COUNTRY ? ID_COUNTRY : ID_ALWAYS_COUNTRY);
+        int i = (int)SendMessageW(c, CB_GETCURSEL, 0, 0);
+        if (i >= 0 && SendMessageW(c, CB_GETLBTEXTLEN, i, 0) < 699) {
+            SendMessageW(c, CB_GETLBTEXT, i, (LPARAM)text);
+            emit(id == ID_ADD_COUNTRY ? UI_ADD_COUNTRY : UI_ADD_ALWAYS, text);
         }
         break;
     }
-    case ID_DEL_COUNTRY: {
-        int i = (int)SendMessageW(item(ID_BLOCKED), LB_GETCURSEL, 0, 0);
-        if (i >= 0 && SendMessageW(item(ID_BLOCKED), LB_GETTEXTLEN, i, 0) < 299) {
-            SendMessageW(item(ID_BLOCKED), LB_GETTEXT, i, (LPARAM)text);
-            emit(UI_DEL_COUNTRY, text);
+    case ID_DEL_COUNTRY:
+    case ID_DEL_ALWAYS: {
+        HWND c = item(id == ID_DEL_COUNTRY ? ID_BLOCKED : ID_ALWAYS);
+        int i = (int)SendMessageW(c, LB_GETCURSEL, 0, 0);
+        if (i >= 0 && SendMessageW(c, LB_GETTEXTLEN, i, 0) < 699) {
+            SendMessageW(c, LB_GETTEXT, i, (LPARAM)text);
+            emit(id == ID_DEL_COUNTRY ? UI_DEL_COUNTRY : UI_DEL_ALWAYS, text);
         }
         break;
     }
-    case ID_ROW_ALLOW: case ID_ROW_BLOCK: case ID_ROW_REMOVE:
-        selected_row(text, 299);
-        if (text[0]) emit(id == ID_ROW_ALLOW ? UI_ROW_ALLOW : id == ID_ROW_BLOCK ? UI_ROW_BLOCK : UI_ROW_REMOVE, text);
+    case ID_DEL_GUARD: {
+        int i = (int)SendMessageW(item(ID_GUARD), LB_GETCURSEL, 0, 0);
+        if (i >= 0) {
+            _snwprintf(text, 16, L"%d", i);
+            emit(UI_DEL_GUARD, text);
+        }
         break;
+    }
+    case ID_ADD_SITE:
+        GetWindowTextW(item(ID_SITE), text, 699);
+        if (text[0]) {
+            emit(UI_ADD_SITE, text);
+            SetWindowTextW(item(ID_SITE), L"");
+        }
+        break;
+    case ID_DEL_SITE: {
+        int i = (int)SendMessageW(item(ID_SITES), LB_GETCURSEL, 0, 0);
+        if (i >= 0 && SendMessageW(item(ID_SITES), LB_GETTEXTLEN, i, 0) < 699) {
+            SendMessageW(item(ID_SITES), LB_GETTEXT, i, (LPARAM)text);
+            emit(UI_DEL_SITE, text);
+        }
+        break;
+    }
+    case ID_ROW_ALLOW: send_rows(UI_ROW_ALLOW, L""); break;
+    case ID_ROW_BLOCK: send_rows(UI_ROW_BLOCK, L""); break;
+    case ID_ROW_REMOVE: send_rows(UI_ROW_REMOVE, L""); break;
     case ID_ADD_RANGE:
-        GetWindowTextW(item(ID_RANGE), text, 299);
+        GetWindowTextW(item(ID_RANGE), text, 699);
         if (text[0]) {
             emit(UI_ADD_RANGE, text);
             SetWindowTextW(item(ID_RANGE), L"");
+            SetWindowTextW(item(ID_RANGE_HINT), L"");
         }
         break;
     }
@@ -365,10 +565,11 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     case WM_NOTIFY: {
         NMHDR *n = (NMHDR *)l;
         if (n->idFrom == ID_ROWS && n->code == LVN_ITEMCHANGED) {
-            wchar_t text[128];
-            selected_row(text, 128);
-            rowSelected = text[0] != 0;
-            enable_controls();
+            NMLISTVIEW *v = (NMLISTVIEW *)l;
+            if (!filling && ((v->uNewState ^ v->uOldState) & LVIS_SELECTED)) {
+                rows_changed();
+                range_from_rows();
+            }
         } else if (n->code == NM_CLICK || n->code == NM_RETURN) {
             if (n->idFrom == ID_FOOT_SITE) emit(UI_SITE, L"");
             if (n->idFrom == ID_FOOT_CONTACT) emit(UI_CONTACT, L"");
@@ -380,8 +581,9 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         HDC dc = (HDC)w;
         int id = GetDlgCtrlID((HWND)l);
         int onFooter = id == ID_FOOT_SITE || id == ID_FOOT_CONTACT || id == ID_FOOT_VERSION;
+        int quiet = id == ID_INFO || id == ID_HINT || id == ID_RANGE_HINT;
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, id == ID_INFO ? RGB(110, 110, 110) : id == ID_WARNING ? RGB(176, 88, 0)
+        SetTextColor(dc, quiet ? RGB(110, 110, 110) : id == ID_WARNING ? RGB(176, 88, 0)
                          : onFooter ? RGB(88, 70, 60) : RGB(25, 25, 25));
         SetBkColor(dc, onFooter ? RGB(247, 243, 239) : RGB(255, 255, 255));
         return (LRESULT)(onFooter ? footer : white);
@@ -389,22 +591,25 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     case WM_G_TEXT: set_text((int)w, (const wchar_t *)l); return 0;
     case WM_G_COLOR: {
         headerColor = (int)w;
+        set_icons(headerColor);
         RECT r = {0, 0, S(WIN_W), S(HEADER_H)};
         InvalidateRect(h, &r, FALSE);
         return 0;
     }
     case WM_G_LIST:
         if (w == UI_LIST_ROWS) fill_rows((const wchar_t *)l);
-        if (w == UI_LIST_COUNTRIES)
+        if (w == UI_LIST_COUNTRIES) {
             fill_strings(item(ID_COUNTRY), CB_RESETCONTENT, CB_ADDSTRING, CB_GETCURSEL, CB_GETLBTEXT, CB_SETCURSEL, (const wchar_t *)l);
-        if (w == UI_LIST_BLOCKED) {
-            fill_strings(item(ID_BLOCKED), LB_RESETCONTENT, LB_ADDSTRING, LB_GETCURSEL, LB_GETTEXT, LB_SETCURSEL, (const wchar_t *)l);
-            blockedSelected = SendMessageW(item(ID_BLOCKED), LB_GETCURSEL, 0, 0) >= 0;
-            enable_controls();
+            fill_strings(item(ID_ALWAYS_COUNTRY), CB_RESETCONTENT, CB_ADDSTRING, CB_GETCURSEL, CB_GETLBTEXT, CB_SETCURSEL, (const wchar_t *)l);
         }
+        if (w == UI_LIST_BLOCKED) fill_listbox(ID_BLOCKED, &blockedSelected, (const wchar_t *)l);
+        if (w == UI_LIST_ALWAYS) fill_listbox(ID_ALWAYS, &alwaysSelected, (const wchar_t *)l);
+        if (w == UI_LIST_GUARD) fill_listbox(ID_GUARD, &guardSelected, (const wchar_t *)l);
+        if (w == UI_LIST_SITES) fill_listbox(ID_SITES, &siteSelected, (const wchar_t *)l);
         return 0;
     case WM_G_ENABLE:
-        running = (int)w;
+        running = (w & 1) != 0;
+        protecting = (w & 2) != 0;
         canApprove = (int)l;
         enable_controls();
         return 0;
@@ -412,11 +617,20 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         if (!SendMessageW(item(ID_FOLLOW), CB_GETDROPPEDSTATE, 0, 0))
             SendMessageW(item(ID_FOLLOW), CB_SETCURSEL, w, 0);
         return 0;
+    case WM_G_AUTOSTART:
+        SendMessageW(item(ID_AUTOSTART), BM_SETCHECK, w ? BST_CHECKED : BST_UNCHECKED, 0);
+        return 0;
+    case WM_G_RANGE:
+        if (w) SetWindowTextW(item(ID_RANGE), (const wchar_t *)w);
+        SetWindowTextW(item(ID_RANGE_HINT), (const wchar_t *)l);
+        return 0;
     case WM_G_ASK:
         return MessageBoxW(h, (const wchar_t *)l, TITLE,
                            w ? MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION : MB_OK | MB_ICONINFORMATION) == IDYES;
     case WM_G_MENU:
-        return show_menu((const wchar_t *)l);
+        return show_menu((const wchar_t *)l, (int)w);
+    case WM_G_BROWSE:
+        return browse_programs((struct browse *)l);
     case WM_G_CLOSE:
         DestroyWindow(h);
         return 0;
@@ -444,6 +658,7 @@ static HFONT make_font(int points, int weight) {
 /* Creates the window and runs until it is closed. */
 void gui_run(const wchar_t *version) {
     HINSTANCE inst = GetModuleHandleW(NULL);
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED); /* for the file chooser */
     INITCOMMONCONTROLSEX cc = {sizeof cc, ICC_LISTVIEW_CLASSES | ICC_LINK_CLASS | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&cc);
     HDC screen = GetDC(NULL);
@@ -457,6 +672,12 @@ void gui_run(const wchar_t *version) {
     white = CreateSolidBrush(RGB(255, 255, 255));
     footer = CreateSolidBrush(RGB(247, 243, 239));
     mark = (HBITMAP)LoadImageW(inst, MAKEINTRESOURCEW(2), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+    for (int i = 0; i < 4; i++) {
+        bigIcons[i] = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(11 + i), IMAGE_ICON,
+                                        GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+        smallIcons[i] = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(11 + i), IMAGE_ICON,
+                                          GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    }
 
     WNDCLASSW wc;
     memset(&wc, 0, sizeof wc);
@@ -475,6 +696,7 @@ void gui_run(const wchar_t *version) {
     int x = (GetSystemMetrics(SM_CXSCREEN) - cx) / 2, y = (GetSystemMetrics(SM_CYSCREEN) - cy) / 2;
     wnd = CreateWindowExW(0, CLASS_NAME, TITLE, style, x > 0 ? x : 0, y > 0 ? y : 0, cx, cy, NULL, NULL, inst, NULL);
     if (!wnd) return;
+    set_icons(headerColor);
     create_controls(version);
     enable_controls();
     ShowWindow(wnd, SW_SHOWNORMAL);
@@ -497,8 +719,17 @@ static LRESULT post(UINT msg, WPARAM w, LPARAM l) { return ready ? SendMessageW(
 void gui_text(int field, const wchar_t *text) { post(WM_G_TEXT, field, (LPARAM)text); }
 void gui_color(int color) { post(WM_G_COLOR, color, 0); }
 void gui_list(int list, const wchar_t *lines) { post(WM_G_LIST, list, (LPARAM)lines); }
-void gui_enable(int isRunning, int approvable) { post(WM_G_ENABLE, isRunning, approvable); }
+void gui_enable(int isRunning, int approvable, int isProtecting) {
+    post(WM_G_ENABLE, (isRunning ? 1 : 0) | (isProtecting ? 2 : 0), approvable);
+}
 void gui_follow(int index) { post(WM_G_FOLLOW, index, 0); }
+void gui_autostart(int on) { post(WM_G_AUTOSTART, on, 0); }
+void gui_range(const wchar_t *range, const wchar_t *hint) { post(WM_G_RANGE, (WPARAM)range, (LPARAM)hint); }
 int  gui_ask(const wchar_t *text, int yesNo) { return (int)post(WM_G_ASK, yesNo, (LPARAM)text); }
-int  gui_menu(const wchar_t *lines) { return (int)post(WM_G_MENU, 0, (LPARAM)lines); }
+int  gui_menu(const wchar_t *lines, int at) { return (int)post(WM_G_MENU, at, (LPARAM)lines); }
+int  gui_browse(wchar_t *paths, int cap) {
+    struct browse b = {paths, cap};
+    paths[0] = 0;
+    return (int)post(WM_G_BROWSE, 0, (LPARAM)&b);
+}
 void gui_close(void) { if (ready) PostMessageW(wnd, WM_G_CLOSE, 0, 0); }

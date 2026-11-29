@@ -295,3 +295,31 @@ void net_dns_servers(char *out, int cap) {
     }
     free(list);
 }
+
+/* Connections to or from the loopback addresses of protected sites
+   (127.53.0.0/16): the site address in host byte order and the port at the other
+   end. Closed connections are listed for a while too. Returns how many. */
+int net_site_visits(uint32_t *ips, uint16_t *ports, int cap) {
+    DWORD size = 0;
+    int n = 0;
+    GetExtendedTcpTable(NULL, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0);
+    size += 16384;
+    MIB_TCPTABLE_OWNER_PID *t = malloc(size);
+    if (!t) return 0;
+    if (GetExtendedTcpTable(t, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) == NO_ERROR) {
+        for (DWORD i = 0; i < t->dwNumEntries && n < cap; i++) {
+            MIB_TCPROW_OWNER_PID *r = &t->table[i];
+            if (r->dwState == MIB_TCP_STATE_LISTEN) continue;
+            uint32_t local = ntohl(r->dwLocalAddr), remote = ntohl(r->dwRemoteAddr);
+            if ((remote >> 16) == 0x7F35) {
+                ips[n] = remote;
+                ports[n++] = ntohs((u_short)r->dwLocalPort);
+            } else if ((local >> 16) == 0x7F35) {
+                ips[n] = local;
+                ports[n++] = ntohs((u_short)r->dwRemotePort);
+            }
+        }
+    }
+    free(t);
+    return n;
+}

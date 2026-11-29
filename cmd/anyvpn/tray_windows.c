@@ -15,37 +15,16 @@ static HICON icons[4];
 static UINT taskbarCreated;
 static CRITICAL_SECTION cs;
 static volatile LONG ready;
-static int curState;
+static int curState, curFlags;
 static wchar_t curStatus[128] = L"AnyVPN Kill Switch";
 static wchar_t balTitle[64], balText[256];
 static int balWarn;
 
-/* A filled circle icon: no image files needed. */
-static HICON make_icon(COLORREF color) {
-    const int S = 32;
-    BITMAPV5HEADER h;
-    memset(&h, 0, sizeof h);
-    h.bV5Size = sizeof h; h.bV5Width = S; h.bV5Height = -S; h.bV5Planes = 1; h.bV5BitCount = 32;
-    h.bV5Compression = BI_BITFIELDS;
-    h.bV5RedMask = 0x00FF0000; h.bV5GreenMask = 0x0000FF00; h.bV5BlueMask = 0x000000FF; h.bV5AlphaMask = 0xFF000000;
-    DWORD *px = NULL;
-    HDC dc = GetDC(NULL);
-    HBITMAP col = CreateDIBSection(dc, (BITMAPINFO *)&h, DIB_RGB_COLORS, (void **)&px, NULL, 0);
-    ReleaseDC(NULL, dc);
-    HBITMAP mask = CreateBitmap(S, S, 1, 1, NULL);
-    for (int y = 0; px && y < S; y++)
-        for (int x = 0; x < S; x++) {
-            int dx = 2 * x - S + 1, dy = 2 * y - S + 1, d = dx * dx + dy * dy;
-            DWORD v = 0;
-            if (d <= 30 * 30) v = 0xFF000000u | (GetRValue(color) << 16) | (GetGValue(color) << 8) | GetBValue(color);
-            if (d <= 30 * 30 && d > 25 * 25) v = 0xFFFFFFFFu;
-            px[y * S + x] = v;
-        }
-    ICONINFO ii = {TRUE, 0, 0, mask, col};
-    HICON ic = CreateIconIndirect(&ii);
-    DeleteObject(col);
-    DeleteObject(mask);
-    return ic;
+/* The program's own icon in the colour of the state: resources 11 to 14. */
+static HICON state_icon(int state) {
+    HICON ic = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(11 + state), IMAGE_ICON,
+                                 GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    return ic ? ic : LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
 }
 
 static void apply_state(DWORD msg) {
@@ -67,23 +46,31 @@ static void add_icon(void) {
 static void show_menu(void) {
     HMENU m = CreatePopupMenu();
     wchar_t status[128];
-    int st;
+    int st, flags;
     EnterCriticalSection(&cs);
     wcscpy(status, curStatus);
     st = curState;
+    flags = curFlags;
     LeaveCriticalSection(&cs);
+    int off = flags & TRAY_OFF;
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, status);
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, TRAY_WINDOW, L"Open AnyVPN Kill Switch");
-    AppendMenuW(m, MF_STRING | (st >= 2 ? 0 : MF_GRAYED), TRAY_APPROVE, L"Approve current address and reconnect...");
-    AppendMenuW(m, MF_STRING, TRAY_CHECK, L"Check the address now");
-    AppendMenuW(m, MF_STRING | (st == 3 ? MF_GRAYED : 0), TRAY_BLOCK, L"Block the Internet now");
+    if (off) {
+        AppendMenuW(m, MF_STRING, TRAY_START, L"Turn protection on");
+    } else {
+        AppendMenuW(m, MF_STRING | (st >= 2 ? 0 : MF_GRAYED), TRAY_APPROVE, L"Approve current address and reconnect...");
+        AppendMenuW(m, MF_STRING, TRAY_CHECK, L"Check the address now");
+        AppendMenuW(m, MF_STRING | (st == 3 ? MF_GRAYED : 0), TRAY_BLOCK, L"Block the Internet now");
+        AppendMenuW(m, MF_STRING, TRAY_STOP, L"Turn protection off...");
+    }
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING | (flags & TRAY_WITH_WINDOWS ? MF_CHECKED : 0), TRAY_AUTOSTART, L"Start with Windows");
     AppendMenuW(m, MF_STRING, TRAY_PANEL, L"Text panel");
-    AppendMenuW(m, MF_STRING, TRAY_UPDATES, L"Check for updates");
+    if (!off) AppendMenuW(m, MF_STRING, TRAY_UPDATES, L"Check for updates");
     AppendMenuW(m, MF_STRING, TRAY_SITE, L"Made by CloudTart - cloudtart.com");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(m, MF_STRING, TRAY_STOP, L"Turn protection off and exit...");
+    AppendMenuW(m, MF_STRING, TRAY_EXIT, L"Exit...");
     SetMenuDefaultItem(m, TRAY_WINDOW, FALSE);
     POINT p;
     GetCursorPos(&p);
@@ -117,6 +104,11 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         Shell_NotifyIconW(NIM_MODIFY, &b);
         return 0;
     }
+    case WM_QUERYENDSESSION:
+        return TRUE;
+    case WM_ENDSESSION:
+        goTrayCommand(w ? TRAY_ENDING : TRAY_NOT_ENDING);
+        return 0;
     case WM_POWERBROADCAST:
         if (w == PBT_APMSUSPEND) goTrayCommand(TRAY_SUSPEND);
         if (w == PBT_APMRESUMEAUTOMATIC) goTrayCommand(TRAY_RESUME);
@@ -135,10 +127,8 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
 /* Must be called before any other tray function; runs until tray_quit. */
 int tray_run(void) {
     if (!ready) InitializeCriticalSection(&cs);
-    icons[0] = make_icon(RGB(130, 130, 130)); /* learning */
-    icons[1] = make_icon(RGB(22, 163, 74));   /* protected */
-    icons[2] = make_icon(RGB(234, 179, 8));   /* paused */
-    icons[3] = make_icon(RGB(220, 38, 38));   /* blocked */
+    /* grey: not protecting, green: protected, yellow: checking, red: blocked */
+    for (int i = 0; i < 4; i++) icons[i] = state_icon(i);
     taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc;
     memset(&wc, 0, sizeof wc);
@@ -165,10 +155,11 @@ int tray_run(void) {
     return 1;
 }
 
-void tray_set(int state, const wchar_t *status) {
+void tray_set(int state, int flags, const wchar_t *status) {
     if (!ready) return;
     EnterCriticalSection(&cs);
     curState = state;
+    curFlags = flags;
     wcsncpy(curStatus, status, 127);
     curStatus[127] = 0;
     LeaveCriticalSection(&cs);

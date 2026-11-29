@@ -58,6 +58,7 @@ const (
 	EvLearnedProxy
 	EvError
 	EvWarning
+	EvNote // for the log only
 )
 
 // Event is something worth logging or showing.
@@ -85,11 +86,10 @@ type Options struct {
 type cause int
 
 const (
-	causeNone     cause = iota
-	causeManual         // user, leftover filters, proxy settings: only the user can undo it
-	causeAddress        // unacceptable address: undone when an acceptable one is back
-	causeAdapter        // adapter lock: undone when the locked adapter is back
-	causeUnstable       // too many automatic reconnects
+	causeNone    cause = iota
+	causeManual        // user, leftover filters, proxy settings: only the user can undo it
+	causeAddress       // unacceptable address: undone when an acceptable one is back
+	causeAdapter       // adapter lock: undone when the locked adapter is back
 )
 
 const (
@@ -99,7 +99,9 @@ const (
 	stuckAfter    = 8 * time.Second
 	resumeStable  = 3 * time.Second // an acceptable address must hold this long before reconnecting
 	resumeWindow  = 3 * time.Minute
-	resumeLimit   = 3 // automatic reconnects allowed per window
+	resumeLimit   = 3               // automatic reconnects per window before slowing down
+	slowStable    = time.Minute     // an unstable connection must hold this long
+	ipv6Wait      = 5 * time.Second // how long IPv6 may take before going on without it
 	maxLive       = 256
 )
 
@@ -149,6 +151,13 @@ type Engine struct {
 	goodSince time.Time
 	good      int
 	resumes   []time.Time
+	slow      bool // too many automatic reconnects: demand a longer stable time
+
+	// A VPN often gets a new IPv6 address each time it connects. When IPv4 is
+	// accepted but IPv6 is not, IPv6 is kept closed instead of the whole Internet.
+	v6held    bool // approved, but closed until the approved address is back
+	v6bad     bool // while closed, IPv6 showed an address that is not accepted
+	recapture bool // approvals restored from an earlier run: read the adapter again
 }
 
 // New returns an engine in the Learning state.
@@ -169,7 +178,16 @@ func (e *Engine) newEpoch() {
 	e.verified = map[policy.Channel]bool{}
 	e.current = map[policy.Channel]seen{}
 	e.good = 0
+	e.v6bad = false
 }
+
+// dual reports whether both address families are approved.
+func (e *Engine) dual() bool {
+	return e.approved[policy.IPv4] != nil && e.approved[policy.IPv6] != nil
+}
+
+// openV6 reports whether the gate may pass IPv6.
+func (e *Engine) openV6() bool { return e.approved[policy.IPv6] != nil && !e.v6held }
 
 // Epoch changes whenever earlier observations stop being meaningful.
 func (e *Engine) Epoch() uint64 {
@@ -261,12 +279,12 @@ func (e *Engine) SetStopped(stopped bool) {
 
 func (e *Engine) block(why cause, reason string) {
 	first := e.state != Blocked
-	if first && why != causeManual {
+	if first {
 		cut := e.now().Add(-resumeWindow)
 		e.resumes = slices.DeleteFunc(e.resumes, func(t time.Time) bool { return t.Before(cut) })
-		if len(e.resumes) >= resumeLimit {
-			why = causeUnstable
-			reason += " (the connection is unstable: approve by hand)"
+		e.slow = len(e.resumes) >= resumeLimit
+		if e.slow && why != causeManual {
+			reason += " (unstable connection: it reconnects after staying good for a minute)"
 		}
 	}
 	// A block only the user can lift is never downgraded to a recoverable one.
@@ -276,6 +294,7 @@ func (e *Engine) block(why cause, reason string) {
 	e.state = Blocked
 	e.waiting = ""
 	e.good = 0
+	e.v6held, e.v6bad = false, false
 	e.verified = map[policy.Channel]bool{}
 	e.lastBad = e.now()
 	e.closeGate()
@@ -407,7 +426,7 @@ func (e *Engine) Release() {
 		e.block(causeAdapter, "traffic moved to a different network adapter")
 		return
 	}
-	if err := e.openGate(e.approved[policy.IPv6] != nil); err != nil {
+	if err := e.openGate(e.openV6()); err != nil {
 		e.emit(Event{EvError, "opening firewall gate: " + err.Error()})
 		return
 	}
@@ -425,7 +444,7 @@ func (e *Engine) Rearm() {
 		return
 	}
 	e.fw.Capture()
-	if err := e.openGate(e.approved[policy.IPv6] != nil); err != nil {
+	if err := e.openGate(e.openV6()); err != nil {
 		e.emit(Event{EvError, "opening firewall gate: " + err.Error()})
 		e.pause("the firewall gate could not be rebuilt")
 	}
@@ -489,6 +508,12 @@ func (e *Engine) Observe(o Observation, epoch uint64) {
 	loc := e.locate(ip)
 
 	if reason, bad := e.opt.Rules.Forbidden(ip, loc); bad {
+		// With IPv4 approved, a bad IPv6 address cannot hurt while IPv6 is
+		// closed for everyone else, and it must not keep IPv4 down.
+		if c == policy.IPv6 && e.dual() && (e.state == Blocked || e.v6held) {
+			e.v6bad, e.verified[c] = true, false
+			return
+		}
 		reason = fmt.Sprintf("%s %s (seen by %s)", c, reason, o.Source)
 		switch e.state {
 		case Armed, Paused:
@@ -508,6 +533,13 @@ func (e *Engine) Observe(o Observation, epoch uint64) {
 		return
 	case Blocked:
 		e.recover(c, ip, loc)
+		return
+	}
+
+	if c == policy.IPv6 && e.v6held {
+		if e.acceptable(c, ip, loc) {
+			e.releaseIPv6(ip, loc)
+		}
 		return
 	}
 
@@ -533,6 +565,24 @@ func (e *Engine) Observe(o Observation, epoch uint64) {
 	e.verified[c] = true
 	e.accepted(ip, loc)
 	e.tryResume()
+}
+
+// releaseIPv6 lets IPv6 through again: its accepted address is back.
+func (e *Engine) releaseIPv6(ip netip.Addr, loc policy.Location) {
+	e.v6held = false
+	e.lastOK[policy.IPv6] = e.now()
+	e.verified[policy.IPv6] = true
+	e.accepted(ip, loc)
+	if e.state != Armed {
+		e.tryResume()
+		return
+	}
+	if err := e.openGate(true); err != nil {
+		e.emit(Event{EvError, "opening firewall gate: " + err.Error()})
+		e.pause("the firewall gate could not be rebuilt")
+		return
+	}
+	e.emit(Event{EvNote, "IPv6 is open again: " + ip.String()})
 }
 
 func (e *Engine) accepted(ip netip.Addr, loc policy.Location) {
@@ -567,6 +617,9 @@ func (e *Engine) Revoke(ip netip.Addr) {
 	}
 	for _, c := range policy.Channels {
 		s, ok := e.current[c]
+		if c == policy.IPv6 && e.v6held {
+			continue
+		}
 		if ok && s.ip == ip && e.approved[c] != nil && !e.acceptable(c, ip, e.locate(ip)) {
 			e.block(causeAddress, fmt.Sprintf("%s address %s was removed from the accepted list", c, ip))
 			return
@@ -583,13 +636,14 @@ type Snapshot struct {
 	IP         netip.Addr // zero if nothing was seen yet
 	Location   policy.Location
 	AutoResume bool // a block will end by itself when an accepted address returns
+	IPv6Held   bool // open, but IPv6 is kept closed until its accepted address is back
 }
 
 // Snapshot returns the current state.
 func (e *Engine) Snapshot() Snapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	s := Snapshot{State: e.state, Reason: e.reason}
+	s := Snapshot{State: e.state, Reason: e.reason, IPv6Held: e.state == Armed && e.v6held}
 	s.Closed = e.state == Paused || e.state == Blocked || (e.state == Learning && e.waiting != "")
 	for _, c := range policy.Channels {
 		if v, ok := e.current[c]; ok {
@@ -597,20 +651,32 @@ func (e *Engine) Snapshot() Snapshot {
 			break
 		}
 	}
-	s.AutoResume = e.state == Blocked && e.opt.AutoResume && (e.cause == causeAddress || e.cause == causeAdapter) && len(e.approved) > 0
+	s.AutoResume = e.state == Blocked && e.resumable()
 	return s
+}
+
+// resumable reports whether a block can end by itself.
+func (e *Engine) resumable() bool {
+	return e.opt.AutoResume && (e.cause == causeAddress || e.cause == causeAdapter) && len(e.approved) > 0
 }
 
 // recover reopens a block caused by a bad address once good ones have held for a while.
 func (e *Engine) recover(c policy.Channel, ip netip.Addr, loc policy.Location) {
-	if !e.opt.AutoResume || (e.cause != causeAddress && e.cause != causeAdapter) || len(e.approved) == 0 {
+	if !e.resumable() {
 		return
 	}
 	// A channel with no approval (the proxy not learned yet) says nothing either way.
 	if e.approved[c] == nil && c != policy.UDP {
 		return
 	}
+	// IPv6 beside IPv4 never delays the return of IPv4: if it does not match, it
+	// is simply kept closed.
+	beside := c == policy.IPv6 && e.dual()
 	if !e.acceptable(c, ip, loc) {
+		if beside {
+			e.v6bad, e.verified[c] = true, false
+			return
+		}
 		e.lastBad, e.good = e.now(), 0
 		e.reason = fmt.Sprintf("%s address is %s (%s)", c, ip, loc)
 		return
@@ -619,20 +685,43 @@ func (e *Engine) recover(c policy.Channel, ip netip.Addr, loc policy.Location) {
 		return
 	}
 	now := e.now()
+	if beside {
+		e.v6bad, e.verified[c], e.lastOK[c] = false, true, now
+		return
+	}
 	if e.good == 0 {
 		e.goodSince = now
 	}
 	e.good++
 	e.verified[c] = true
 	e.lastOK[c] = now
-	if e.good < 2 || now.Sub(e.goodSince) < resumeStable || now.Sub(e.lastBad) < resumeStable || e.fw.InterfacesMoved() {
+	need := resumeStable
+	if e.slow {
+		need = slowStable
+	}
+	if e.good < 2 || now.Sub(e.goodSince) < need || now.Sub(e.lastBad) < need {
 		return
 	}
+	hold := false
+	if e.dual() && !e.verified[policy.IPv6] {
+		if !e.v6bad && now.Sub(e.goodSince) < ipv6Wait {
+			return // give IPv6 a moment to answer
+		}
+		hold = true
+	}
 	for ch := range e.approved {
-		if (ch == policy.IPv4 || ch == policy.IPv6) && !e.verified[ch] {
+		if (ch == policy.IPv4 || ch == policy.IPv6) && !(hold && ch == policy.IPv6) && !e.verified[ch] {
 			return
 		}
 	}
+	if e.recapture {
+		e.fw.Capture()
+		e.recapture = false
+	}
+	if e.fw.InterfacesMoved() {
+		return
+	}
+	e.v6held = hold
 	e.resumes = append(e.resumes, now)
 	e.state, e.cause = Paused, causeNone
 	e.reason = "an accepted address is back"
@@ -644,13 +733,25 @@ func (e *Engine) tryResume() {
 	if e.state != Paused || e.now().Before(e.holdUntil) || len(e.approved) == 0 {
 		return
 	}
+	since := e.pausedAt
+	if e.holdUntil.After(since) {
+		since = e.holdUntil
+	}
+	hold := e.v6held
 	for c := range e.approved {
 		// A local proxy has no Internet while the gate is closed, and UDP answers
 		// can be lost, so only the direct channels must be proven first.
 		if c != policy.IPv4 && c != policy.IPv6 {
 			continue
 		}
+		if c == policy.IPv6 && e.v6held {
+			continue
+		}
 		if !e.verified[c] || e.now().Sub(e.lastOK[c]) > e.opt.MaxUnverified {
+			if c == policy.IPv6 && e.dual() && e.now().Sub(since) >= ipv6Wait {
+				hold = true // IPv4 must still pass
+				continue
+			}
 			return
 		}
 	}
@@ -658,7 +759,8 @@ func (e *Engine) tryResume() {
 		e.block(causeAdapter, "traffic moved to a different network adapter")
 		return
 	}
-	if err := e.openGate(e.approved[policy.IPv6] != nil); err != nil {
+	e.v6held = hold
+	if err := e.openGate(e.openV6()); err != nil {
 		e.emit(Event{EvError, "opening firewall gate: " + err.Error()})
 		return
 	}
@@ -668,7 +770,11 @@ func (e *Engine) tryResume() {
 		e.lastOK[policy.Proxy] = e.now().Add(grace - e.opt.MaxUnverified)
 	}
 	e.state, e.reason, e.fastSeen = Armed, "", false
-	e.emit(Event{EvResumed, "address verified; Internet open"})
+	text := "address verified; Internet open"
+	if e.v6held {
+		text += " (IPv6 stays blocked until its accepted address is back)"
+	}
+	e.emit(Event{EvResumed, text})
 }
 
 // Tick enforces freshness: no recent proof of the address means no Internet.
@@ -678,6 +784,9 @@ func (e *Engine) Tick() {
 	switch e.state {
 	case Armed:
 		for c := range e.approved {
+			if c == policy.IPv6 && e.v6held {
+				continue
+			}
 			if c != policy.UDP && e.now().Sub(e.lastOK[c]) > e.opt.MaxUnverified {
 				e.pause(fmt.Sprintf("cannot verify %s address", c))
 				return
@@ -752,6 +861,7 @@ func (e *Engine) Lock(cand policy.Candidate, countries map[netip.Addr]string, ep
 	}
 	e.state, e.cause, e.reason, e.waiting, e.warned = Armed, causeNone, "", "", false
 	e.fastSeen, e.resumes = false, nil
+	e.slow, e.v6held, e.v6bad, e.recapture = false, false, false, false
 	for _, ips := range cand {
 		for _, ip := range ips {
 			e.accepted(ip.Unmap(), e.locate(ip.Unmap()))
@@ -805,7 +915,7 @@ func (e *Engine) SetOptions(opt Options) {
 	}
 	for _, c := range policy.Channels {
 		s, ok := e.current[c]
-		if !ok {
+		if !ok || (c == policy.IPv6 && e.v6held) {
 			continue
 		}
 		loc := e.locate(s.ip)
@@ -844,7 +954,7 @@ func (e *Engine) Report() string {
 		fmt.Fprintf(&b, "Reason   : %s\n", e.reason)
 	}
 	if e.state == Blocked {
-		if e.opt.AutoResume && (e.cause == causeAddress || e.cause == causeAdapter) && len(e.approved) > 0 {
+		if e.resumable() {
 			b.WriteString("Next     : reconnects by itself when an accepted address is back\n")
 		} else {
 			b.WriteString("Next     : type 'approve' to reconnect\n")
@@ -871,6 +981,9 @@ func (e *Engine) Report() string {
 			cur = fmt.Sprintf("%s (%s)", s.ip, e.locate(s.ip))
 		}
 		fmt.Fprintf(&b, "%-8s : seen %s\n           accepted %s\n", c, cur, approved)
+		if c == policy.IPv6 && e.v6held {
+			b.WriteString("           blocked until the accepted address is back\n")
+		}
 	}
 	return b.String()
 }
@@ -902,4 +1015,60 @@ func (e *Engine) CurrentAddresses() policy.Candidate {
 		out[c] = []netip.Addr{s.ip}
 	}
 	return out
+}
+
+// Memory is what a later run needs to reopen on the same addresses.
+type Memory struct {
+	Approved map[policy.Channel]policy.Saved `json:"approved,omitempty"`
+	Manual   bool                            `json:"manual,omitempty"` // only the user may reopen
+}
+
+// Memory returns the current approvals. It reports false if there are none.
+func (e *Engine) Memory() (Memory, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.approved) == 0 {
+		return Memory{}, false
+	}
+	m := Memory{Approved: map[policy.Channel]policy.Saved{}, Manual: e.state == Blocked && e.cause == causeManual}
+	for c, a := range e.approved {
+		m.Approved[c] = a.Export()
+	}
+	return m, true
+}
+
+// Restore starts closed and reopens only when an address accepted by an earlier
+// run, or by the standing rules, is seen again. It reports false, and does
+// nothing, if there is no address it could wait for.
+func (e *Engine) Restore(m Memory, proxyConfigured bool, reason string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state != Learning {
+		return false
+	}
+	approved := map[policy.Channel]*policy.Approval{}
+	for _, c := range policy.Channels {
+		if s, ok := m.Approved[c]; ok {
+			approved[c] = policy.Import(s)
+		}
+	}
+	if len(approved) == 0 {
+		if len(e.opt.Rules.TrustRanges) == 0 && len(e.opt.Rules.AllowCountries) == 0 {
+			return false
+		}
+		approved[policy.IPv4] = policy.NewApproval()
+	}
+	e.newEpoch()
+	e.approved = approved
+	e.learn = map[policy.Channel]bool{}
+	if proxyConfigured && approved[policy.Proxy] == nil {
+		e.learn[policy.Proxy] = true
+	}
+	why := causeAddress
+	if m.Manual {
+		why = causeManual
+	}
+	e.recapture = true
+	e.block(why, reason)
+	return true
 }

@@ -27,6 +27,7 @@ import (
 	"anyvpn/internal/detect"
 	"anyvpn/internal/engine"
 	"anyvpn/internal/geo"
+	"anyvpn/internal/guard"
 	"anyvpn/internal/history"
 	"anyvpn/internal/policy"
 )
@@ -89,6 +90,16 @@ type daemon struct {
 	kick    atomic.Bool
 	logMu   sync.Mutex
 	quit    atomic.Bool
+
+	standby   bool        // protection off, waiting in the tray; set before use
+	autostart atomic.Bool // the startup task exists
+	watcher   guard.Watcher
+	asking    atomic.Bool // a question about a protected program is on screen
+	slowPopup atomic.Bool // just started: the VPN may take a while to connect
+	memMu     sync.Mutex
+	memLast   []byte
+	sites     siteWatch
+	ending    atomic.Bool // Windows is shutting down
 }
 
 var running *daemon
@@ -122,11 +133,11 @@ func (d *daemon) options() engine.Options {
 	}
 }
 
-// runDaemon runs the protection program. after, if not zero, is the process of
-// the previous version that is handing over after an update.
-func runDaemon(after int) {
-	if after != 0 {
-		C.sys_wait_process(C.uint32_t(after), 20000)
+// runDaemon runs the protection program, or with mode.standby only the tray icon
+// and the blocks of the protected programs.
+func runDaemon(mode startMode) {
+	if mode.after != 0 {
+		C.sys_wait_process(C.uint32_t(mode.after), 20000)
 	}
 	if C.sys_single_instance() == 0 {
 		return
@@ -153,6 +164,11 @@ func runDaemon(after int) {
 			d.warns = append(d.warns, "block_country "+cc+" matches no address; check the code")
 		}
 	}
+	for _, cc := range d.cfg.AllowCountry {
+		if d.db != nil && !d.db.Known(cc) {
+			d.warns = append(d.warns, "allow_country "+cc+" matches no address; check the code")
+		}
+	}
 	for _, w := range d.warns {
 		d.logf("config: %s", w)
 	}
@@ -165,8 +181,20 @@ func runDaemon(after int) {
 	if d.hist, err = history.Open(filepath.Join(d.dir, "anyvpn-history.json")); err != nil {
 		d.logf("address history could not be read and starts empty: %v", err)
 	}
+	// not waited for: at boot the gate must close first
+	go func() {
+		d.autostart.Store(autostartEnabled())
+		setInstalledVersion(d.dir)
+	}()
 
 	leftover := C.wf_leftover() != 0
+	if mode.standby && !leftover { // never idle while the Internet is blocked
+		d.runStandby()
+		return
+	}
+	// after a restart, a crash or an update: reopen only on a remembered address
+	resume := leftover || mode.boot
+	memory := d.loadMemory()
 	if err := wfErr(C.wf_init(wstr(exe))); err != nil {
 		fatal("The Windows firewall could not be initialised. Check that the Base Filtering Engine service is running and that you are an Administrator.\n" + err.Error())
 	}
@@ -205,9 +233,21 @@ func runDaemon(after int) {
 			}
 		},
 	}
-	// With blocked countries or ranges nothing may pass before the address is known.
-	if !leftover && (len(d.cfg.BlockCountry) > 0 || len(d.cfg.BlockRanges) > 0) {
+	switch {
+	case leftover:
+	case mode.boot:
+		// started with Windows: closed from the first moment
+		d.slowPopup.Store(true)
+		d.eng.CloseWhileLearning("started with Windows: waiting for an accepted address")
+	case len(d.cfg.BlockCountry) > 0 || len(d.cfg.BlockRanges) > 0:
+		// With blocked countries or ranges nothing may pass before the address is known.
 		d.eng.CloseWhileLearning("checking the address before opening the Internet")
+	}
+
+	// after the gate: writing filters can wait for other programs' firewall work
+	if err := d.fw.SetGuard(d.cfg.Guard); err != nil {
+		d.logf("blocking the protected programs: %v", err)
+		d.warns = append(d.warns, "the protected programs could not be blocked yet: "+err.Error())
 	}
 
 	C.net_watch_start()
@@ -225,12 +265,17 @@ func runDaemon(after int) {
 			// a mistyped setting must not go unnoticed
 			trayBalloon("Check your settings", d.warns[0]+" (see: status)", true)
 		}
-		if leftover {
+		if resume {
 			reason := "the previous session ended without being stopped"
-			if after != 0 {
-				reason = "restarted after an update; approve to reconnect"
+			switch {
+			case mode.after != 0 || mode.updated:
+				reason = "restarted after an update"
+			case mode.boot && !leftover:
+				reason = "started with Windows"
 			}
-			d.eng.StartBlocked(reason)
+			if !d.eng.Restore(memory, d.prober.Proxy() != nil, reason+"; waiting for an accepted address") {
+				d.eng.StartBlocked(reason + "; approve your address")
+			}
 		}
 		if d.cfg.Tripwire {
 			d.trip.Start(context.Background())
@@ -240,6 +285,8 @@ func runDaemon(after int) {
 		go d.tickLoop()
 		go d.watchdog()
 		go d.saveHistory()
+		go d.guardLoop()
+		go d.siteLoop()
 		if d.cfg.UpdateCheck {
 			go d.updateLoop()
 		}
@@ -269,6 +316,9 @@ func (d *daemon) saveHistory() {
 	for range time.Tick(5 * time.Second) {
 		if err := d.hist.Flush(); err != nil {
 			d.logf("saving the address history: %v", err)
+		}
+		if !d.quit.Load() {
+			d.saveMemory(false)
 		}
 	}
 }
@@ -590,6 +640,14 @@ func (d *daemon) watchdog() {
 }
 
 func (d *daemon) updateTray() {
+	flags := C.int(0)
+	if d.autostart.Load() {
+		flags |= C.TRAY_WITH_WINDOWS
+	}
+	if d.standby {
+		C.tray_set(0, flags|C.TRAY_OFF, wstr(appName+": protection is off"))
+		return
+	}
 	st, closed, ip := d.eng.Summary()
 	icon := int(st)
 	var text string
@@ -606,16 +664,19 @@ func (d *daemon) updateTray() {
 	case engine.Blocked:
 		text = "Internet BLOCKED " + ip
 	}
-	C.tray_set(C.int(icon), wstr(appName+": "+text))
+	C.tray_set(C.int(icon), flags, wstr(appName+": "+text))
 }
 
-var eventNames = [...]string{"locked", "blocked", "paused", "stuck", "resumed", "proxy-locked", "error", "warning"}
+var eventNames = [...]string{"locked", "blocked", "paused", "stuck", "resumed", "proxy-locked", "error", "warning", "note"}
 
 func (d *daemon) handleEvents() {
 	var announce bool
 	for ev := range d.events {
 		d.logf("%s: %s", eventNames[ev.Kind], ev.Text)
 		d.updateTray()
+		if !d.quit.Load() {
+			d.saveMemory(false)
+		}
 		switch ev.Kind {
 		case engine.EvLocked:
 			announce = false
@@ -656,7 +717,11 @@ func (d *daemon) popup() {
 	}
 	go func() {
 		defer d.popupUp.Store(false)
-		time.Sleep(6 * time.Second) // short interruptions end by themselves
+		wait := 6 * time.Second // short interruptions end by themselves
+		if d.slowPopup.Swap(false) {
+			wait = time.Minute
+		}
+		time.Sleep(wait)
 		st, closed, _ := d.eng.Summary()
 		if !closed || st == engine.Paused || d.quit.Load() {
 			return
@@ -678,27 +743,6 @@ func (d *daemon) openWindow() {
 	if err := spawn(`"`+d.exe+`" ui`, false); err != nil {
 		d.logf("open window: %v", err)
 	}
-}
-
-// shutdown removes every filter and exits.
-func (d *daemon) shutdown() error {
-	d.quit.Store(true)
-	d.eng.SetStopped(true) // nothing may rebuild what is about to be removed
-	if err := wfErr(C.wf_remove_all()); err != nil {
-		d.logf("removing filters: %v", err)
-		d.eng.SetStopped(false)
-		d.quit.Store(false)
-		return err
-	}
-	d.logf("protection stopped by user")
-	d.hist.Flush()
-	go func() {
-		time.Sleep(400 * time.Millisecond)
-		C.tray_quit()
-		time.Sleep(300 * time.Millisecond)
-		os.Exit(0)
-	}()
-	return nil
 }
 
 func (d *daemon) selfTest() string {

@@ -26,19 +26,26 @@ Invoke-Checked { git push }
 
 New-Item -ItemType Directory -Force dist | Out-Null
 # built straight into dist: a copy running from this folder is not touched
-& .\build.ps1 -Version $Version -Out dist\AnyVPNKillSwitch.exe
+& .\build.ps1 -Version $Version -Out dist\AnyVPNKillSwitch.exe -Installer
+# the signature covers the program itself: it is what the in-program update installs
 Invoke-Checked { go run ./tools/release sign -key $Key -version $Version -file dist\AnyVPNKillSwitch.exe -out dist\update.json }
 $hash = (Get-FileHash dist\AnyVPNKillSwitch.exe -Algorithm SHA256).Hash.ToLower()
-"$hash  AnyVPNKillSwitch.exe" | Set-Content -Encoding ascii dist\SHA256SUMS.txt
+$setupHash = (Get-FileHash dist\AnyVPNKillSwitch-Setup.exe -Algorithm SHA256).Hash.ToLower()
+"$setupHash  AnyVPNKillSwitch-Setup.exe", "$hash  AnyVPNKillSwitch.exe" | Set-Content -Encoding ascii dist\SHA256SUMS.txt
 
 $offered = if ($PreRelease) { "" } else { " Installed copies offer this update by themselves." }
-$download = "https://github.com/farshad-zamani/anyvpn-kill-switch/releases/download/v$Version/AnyVPNKillSwitch.exe"
+$base = "https://github.com/farshad-zamani/anyvpn-kill-switch/releases/download/v$Version"
 $body = @"
-**[Download AnyVPNKillSwitch.exe]($download)** and run it as Administrator.$offered
+**[Download the setup program (AnyVPNKillSwitch-Setup.exe)]($base/AnyVPNKillSwitch-Setup.exe)** and run it. Running it over an earlier installation updates it and keeps your settings.$offered
+
+Portable program without installation: [AnyVPNKillSwitch.exe]($base/AnyVPNKillSwitch.exe)
 
 $Notes
 
-SHA-256: ``$hash``
+SHA-256
+
+- Setup: ``$setupHash``
+- Program: ``$hash``
 
 ---
 Made by [CloudTart](https://cloudtart.com): web design, SEO and digital marketing.
@@ -50,6 +57,6 @@ $extra = @()
 if ($PreRelease) { $extra += "--prerelease" }
 $head = git rev-parse HEAD
 Invoke-Checked {
-    gh release create "v$Version" dist\AnyVPNKillSwitch.exe dist\update.json dist\SHA256SUMS.txt `
+    gh release create "v$Version" dist\AnyVPNKillSwitch-Setup.exe dist\AnyVPNKillSwitch.exe dist\update.json dist\SHA256SUMS.txt `
         --title "AnyVPN Kill Switch $Version" --notes-file dist\notes.md --target $head @extra
 }

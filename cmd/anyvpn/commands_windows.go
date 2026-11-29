@@ -96,6 +96,9 @@ func (d *daemon) change(edit func(c *config.Config)) error {
 	next := d.cfg
 	next.Allow = slices.Clone(next.Allow)
 	next.BlockCountry = slices.Clone(next.BlockCountry)
+	next.AllowCountry = slices.Clone(next.AllowCountry)
+	next.Guard = slices.Clone(next.Guard)
+	next.Sites = slices.Clone(next.Sites)
 	next.BlockRanges = slices.Clone(next.BlockRanges)
 	next.TrustRanges = slices.Clone(next.TrustRanges)
 	edit(&next)
@@ -120,13 +123,15 @@ func (d *daemon) policyText() string {
 		}
 		return strings.Join(s, ", ")
 	}
-	countries := strings.Join(d.cfg.BlockCountry, ", ")
-	if countries == "" {
-		countries = "none"
+	names := func(cc []string) string {
+		if len(cc) == 0 {
+			return "none"
+		}
+		return strings.Join(cc, ", ")
 	}
 	fmt.Fprintf(&b, "Follow   : %s   (auto resume %v)\n", d.cfg.Follow, d.cfg.AutoResume)
-	fmt.Fprintf(&b, "Blocked  : countries: %s | ranges: %s\n", countries, list(d.cfg.BlockRanges))
-	fmt.Fprintf(&b, "Trusted  : ranges: %s\n", list(d.cfg.TrustRanges))
+	fmt.Fprintf(&b, "Blocked  : countries: %s | ranges: %s\n", names(d.cfg.BlockCountry), list(d.cfg.BlockRanges))
+	fmt.Fprintf(&b, "Trusted  : countries: %s | ranges: %s\n", names(d.cfg.AllowCountry), list(d.cfg.TrustRanges))
 	return b.String()
 }
 
@@ -170,6 +175,13 @@ func (d *daemon) status() string {
 	fmt.Fprintf(&b, "Checks   : full address check every %s\n", checks)
 	fmt.Fprintf(&b, "Adapter  : lock %s\n", d.fw.LockStatus())
 	fmt.Fprintf(&b, "Allowed  : %d program(s) stay online while blocked\n", len(d.cfg.Allow))
+	fmt.Fprintf(&b, "Protected: %d program(s) and %d site(s) work only while protected\n", len(d.cfg.Guard), len(d.cfg.Sites))
+	if p := d.sites.blocker.lastProblem(); p != "" {
+		fmt.Fprintf(&b, "WARNING  : protected sites: %s\n", p)
+	}
+	if d.autostart.Load() {
+		b.WriteString("Startup  : starts with Windows\n")
+	}
 	if on, server, pac := systemProxy(); on || pac != "" {
 		fmt.Fprintf(&b, "Sysproxy : enabled=%v %s %s\n", on, server, pac)
 	}
@@ -206,8 +218,9 @@ func (d *daemon) countryCmd(arg string) (string, error) {
 	if len(f) == 0 || f[0] == "list" {
 		return d.policyText(), nil
 	}
-	if len(f) < 2 || (f[0] != "block" && f[0] != "unblock") {
-		return "", errors.New("use: country block <code> | country unblock <code> | country list")
+	verb := f[0]
+	if len(f) < 2 || !slices.Contains([]string{"block", "unblock", "allow", "unallow"}, verb) {
+		return "", errors.New("use: country block|unblock|allow|unallow <code> | country list")
 	}
 	var codes []string
 	for _, s := range f[1:] {
@@ -222,12 +235,22 @@ func (d *daemon) countryCmd(arg string) (string, error) {
 	}
 	err := d.change(func(c *config.Config) {
 		for _, cc := range codes {
-			c.BlockCountry = slices.DeleteFunc(c.BlockCountry, func(x string) bool { return x == cc })
-			if f[0] == "block" {
+			same := func(x string) bool { return x == cc }
+			if verb != "unallow" {
+				c.BlockCountry = slices.DeleteFunc(c.BlockCountry, same)
+			}
+			if verb != "unblock" {
+				c.AllowCountry = slices.DeleteFunc(c.AllowCountry, same)
+			}
+			switch verb {
+			case "block":
 				c.BlockCountry = append(c.BlockCountry, cc)
+			case "allow":
+				c.AllowCountry = append(c.AllowCountry, cc)
 			}
 		}
 		slices.Sort(c.BlockCountry)
+		slices.Sort(c.AllowCountry)
 	})
 	if err != nil {
 		return "", err
@@ -342,7 +365,10 @@ func (d *daemon) allowCmd(r request) (string, error) {
 		if err != nil || st.IsDir() || !filepath.IsAbs(path) {
 			return "", errors.New("give the full path of an existing .exe file")
 		}
-		if !slices.ContainsFunc(list, func(a string) bool { return strings.EqualFold(a, path) }) {
+		if containsPath(d.cfg.Guard, path) {
+			return "", errors.New("this is a protected program: it cannot also stay online while blocked.\nRemove it from the protected programs first")
+		}
+		if !containsPath(list, path) {
 			list = append(list, path)
 		}
 	case "allow-remove":
@@ -378,6 +404,9 @@ func (d *daemon) handle(r request) response {
 	case "ui":
 		return response{OK: true, Text: d.uiSnapshot(), State: int(d.eng.State())}
 	case "update-check", "update-install":
+		if d.standby {
+			return response{Text: offText}
+		}
 		f := d.checkUpdate
 		if r.Cmd == "update-install" {
 			f = d.installUpdate
@@ -399,10 +428,27 @@ func (d *daemon) handle(r request) response {
 			res.Text = text
 		}
 	}
+	if d.quit.Load() {
+		return response{Text: "the program is closing; try again"}
+	}
+	if d.standby {
+		switch r.Cmd {
+		case "check", "prepare", "approve", "block", "test", "restart":
+			return response{Text: offText}
+		}
+	}
 	switch r.Cmd {
 	case "ping":
+		res.Text = "on"
+		if d.standby {
+			res.Text = "off"
+		}
 	case "status":
-		res.Text = d.status()
+		if d.standby {
+			res.Text = d.standbyStatus()
+		} else {
+			res.Text = d.status()
+		}
 	case "check":
 		d.survey()
 		res.Text = d.status()
@@ -422,6 +468,12 @@ func (d *daemon) handle(r request) response {
 		res.Text = programs()
 	case "allow-list", "allow-add", "allow-remove":
 		reply(d.allowCmd(r))
+	case "guard-list", "guard-add", "guard-remove":
+		reply(d.guardCmd(r))
+	case "site-list", "site-add", "site-remove":
+		reply(d.siteCmd(r))
+	case "autostart":
+		reply(d.autostartCmd(r.Arg))
 	case "follow":
 		reply(d.followCmd(r.Arg))
 	case "country":
@@ -436,8 +488,18 @@ func (d *daemon) handle(r request) response {
 		reply(d.historyCmd(r.Arg))
 	case "restart":
 		reply(d.restart())
+	case "start":
+		reply(d.start())
 	case "stop":
-		reply("Protection stopped. All filters removed.", d.shutdown())
+		if d.standby {
+			res.Text = "Protection is already off."
+		} else {
+			reply("Protection stopped. All filters of the kill switch removed; the program stays in the tray.", d.shutdown(true))
+		}
+	case "quit":
+		reply("Closed.", d.shutdown(false))
+	case "handover":
+		d.handover()
 	default:
 		fail(errors.New("unknown command"))
 	}
@@ -467,15 +529,31 @@ func (d *daemon) serve() {
 func goTrayCommand(cmd C.int) {
 	d := running
 	switch cmd {
+	case C.TRAY_ENDING: // synchronous: Windows ends the program after this
+		d.ending.Store(true)
+		d.closeSites(true)
+		return
+	case C.TRAY_NOT_ENDING:
+		d.ending.Store(false)
+		return
 	case C.TRAY_SUSPEND: // synchronous: close before the machine sleeps
-		d.eng.NetworkChange("the computer is going to sleep")
+		if !d.standby {
+			d.eng.NetworkChange("the computer is going to sleep")
+		}
 		return
 	case C.TRAY_RESUME:
-		d.eng.NetworkChange("the computer woke up")
-		d.trip.Reset()
+		if !d.standby {
+			d.eng.NetworkChange("the computer woke up")
+			d.trip.Reset()
+		}
 		return
 	}
 	go func() {
+		tell := func(r response) {
+			if !r.OK {
+				msgBox(r.Text, appName, false)
+			}
+		}
 		switch cmd {
 		case C.TRAY_WINDOW:
 			d.openWindow()
@@ -498,20 +576,43 @@ func goTrayCommand(cmd C.int) {
 		case C.TRAY_APPROVE:
 			r := d.handle(request{Cmd: "prepare"})
 			if !r.OK {
-				msgBox(r.Text, appName, false)
+				tell(r)
 				return
 			}
 			if msgBox("Current public addresses:\n\n"+r.Text+"\nApprove them and reconnect?", "Approve address", true) {
-				if a := d.handle(request{Cmd: "approve", Arg: strconv.Itoa(r.ID)}); !a.OK {
-					msgBox(a.Text, appName, false)
-				}
+				tell(d.handle(request{Cmd: "approve", Arg: strconv.Itoa(r.ID)}))
 			}
+		case C.TRAY_START:
+			tell(d.handle(request{Cmd: "start"}))
 		case C.TRAY_STOP:
-			if msgBox("Turn protection off?\nFrom then on nothing stops the Internet when your address changes.", appName, true) {
-				if r := d.handle(request{Cmd: "stop"}); !r.OK {
-					msgBox(r.Text, appName, false)
-				}
+			if msgBox(turnOffText, appName, true) {
+				tell(d.handle(request{Cmd: "stop"}))
 			}
+		case C.TRAY_EXIT:
+			text := "Exit AnyVPN Kill Switch?"
+			if !d.standby {
+				text += "\nProtection is turned off: nothing stops the Internet when your address changes."
+			}
+			if c := d.snap.Load(); len(c.Guard)+len(c.Sites) > 0 {
+				text += "\nProtected programs and sites stay blocked until AnyVPN Kill Switch is protecting again."
+			}
+			if msgBox(text, appName, true) {
+				tell(d.handle(request{Cmd: "quit"}))
+			}
+		case C.TRAY_AUTOSTART:
+			arg := "on"
+			if d.autostart.Load() {
+				arg = "off"
+			} else if !protectedFolder(d.exe) && !msgBox(unsafeFolderText, appName, true) {
+				return
+			}
+			tell(d.handle(request{Cmd: "autostart", Arg: arg}))
 		}
 	}()
 }
+
+const turnOffText = "Turn protection off?\n\nFrom then on nothing stops the Internet when your address changes.\n" +
+	"The program stays in the tray (grey icon), and protected programs and sites are blocked until protection is on again."
+
+const unsafeFolderText = "This copy is not installed under Program Files, so other programs could replace it, " +
+	"and it would then start with Administrator rights.\n\nInstalling it with the setup program is safer. Start it with Windows anyway?"

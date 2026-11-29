@@ -17,9 +17,17 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - run: ./build.ps1
+      - name: Install Inno Setup if the image lacks it
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+      - run: ./build.ps1 -Installer
         shell: pwsh
       - uses: actions/upload-artifact@v4
         with:
           name: anyvpn
-          path: AnyVPNKillSwitch.exe
+          path: |
+            AnyVPNKillSwitch.exe
+            AnyVPNKillSwitch-Setup.exe

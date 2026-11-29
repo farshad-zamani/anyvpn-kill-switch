@@ -5,7 +5,9 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 	"unicode"
 
 	"anyvpn/internal/policy"
+	"anyvpn/internal/sites"
 )
 
 // Adapter lock modes.
@@ -22,6 +25,9 @@ const (
 	LockAlways = "always" // always lock to the adapter in use when approving
 	LockOff    = "off"
 )
+
+// MaxGuard is how many programs can be protected.
+const MaxGuard = 64
 
 // Config is the whole of anyvpn.ini.
 type Config struct {
@@ -41,6 +47,9 @@ type Config struct {
 	TrustRanges   []netip.Prefix
 	BlockRanges   []netip.Prefix
 	BlockCountry  []string
+	AllowCountry  []string
+	Guard         []string // programs that get Internet only while protected
+	Sites         []string // domains that open only while protected
 	Services4     []string
 	Services6     []string
 	Sentinels     []string
@@ -98,7 +107,27 @@ func (c Config) Rules() policy.Rules {
 		TrustRanges:    slices.Clone(c.TrustRanges),
 		BlockRanges:    slices.Clone(c.BlockRanges),
 		BlockCountries: slices.Clone(c.BlockCountry),
+		AllowCountries: slices.Clone(c.AllowCountry),
 	}
+}
+
+// CheckHosts are the names the program itself needs to read the address and
+// find updates. Blocking one of them would stop protection from ever turning on.
+func (c Config) CheckHosts() []string {
+	out := []string{"api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
+	for _, list := range [][]string{c.Services4, c.Services6, c.Sentinels} {
+		for _, s := range list {
+			if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+				out = append(out, u.Hostname())
+			}
+		}
+	}
+	for _, s := range c.STUNServers {
+		if h, _, err := net.SplitHostPort(s); err == nil {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // NormalizeCountry turns user input into an ISO 3166-1 alpha-2 code.
@@ -151,6 +180,11 @@ func (c Config) Render() string {
 	w("# Example: block_country = CN, RU")
 	if len(c.BlockCountry) > 0 {
 		w("block_country = %s", strings.Join(c.BlockCountry, ", "))
+	}
+	w("# Countries whose addresses are always accepted. A blocked country or range always wins.")
+	w("# Example: allow_country = DE, NL")
+	if len(c.AllowCountry) > 0 {
+		w("allow_country = %s", strings.Join(c.AllowCountry, ", "))
 	}
 	w("# Ranges that are always accepted (trust_range) or never accepted (block_range)")
 	for _, p := range c.TrustRanges {
@@ -207,6 +241,19 @@ func (c Config) Render() string {
 	for _, a := range c.Allow {
 		w("allow = %s", a)
 	}
+	w("")
+	w("# Programs that may use the Internet only while protection is on and shows Protected.")
+	w("# The block stays in Windows when this program is off, until the line is removed here")
+	w("# in the program (or with: AnyVPNKillSwitch unlock).")
+	for _, g := range c.Guard {
+		w("guard = %s", g)
+	}
+	w("")
+	w("# Sites (with their subdomains) that open only while protection is on and shows Protected.")
+	w("# Example: site = example.com")
+	for _, s := range c.Sites {
+		w("site = %s", s)
+	}
 	return b.String()
 }
 
@@ -243,6 +290,18 @@ func Parse(text string) (Config, []string) {
 				return
 			}
 			*p = x
+		}
+		countries := func(dst *[]string) {
+			for _, f := range splitList(v) {
+				cc, err := NormalizeCountry(f)
+				if err != nil {
+					warnf("%s IGNORED: %v", k, err)
+					continue
+				}
+				if !slices.Contains(*dst, cc) {
+					*dst = append(*dst, cc)
+				}
+			}
 		}
 		ranges := func(dst *[]netip.Prefix) {
 			for _, f := range splitList(v) {
@@ -300,16 +359,9 @@ func Parse(text string) (Config, []string) {
 		case "ipv4_prefix":
 			num(16, 32, func(n int) { c.IPv4Prefix = n })
 		case "block_country":
-			for _, f := range splitList(v) {
-				cc, err := NormalizeCountry(f)
-				if err != nil {
-					warnf("block_country IGNORED: %v", err)
-					continue
-				}
-				if !slices.Contains(c.BlockCountry, cc) {
-					c.BlockCountry = append(c.BlockCountry, cc)
-				}
-			}
+			countries(&c.BlockCountry)
+		case "allow_country":
+			countries(&c.AllowCountry)
 		case "trust_range":
 			ranges(&c.TrustRanges)
 		case "block_range":
@@ -324,6 +376,25 @@ func Parse(text string) (Config, []string) {
 			stun = append(stun, v)
 		case "allow":
 			c.Allow = append(c.Allow, strings.Trim(v, `"`))
+		case "site":
+			domain, err := sites.Normalize(v)
+			switch {
+			case err != nil:
+				warnf("site IGNORED: %v", err)
+			case len(c.Sites) >= sites.Max:
+				warnf("site IGNORED: at most %d sites", sites.Max)
+			case !slices.Contains(c.Sites, domain):
+				c.Sites = append(c.Sites, domain)
+			}
+		case "guard":
+			path := strings.Trim(v, `"`)
+			switch {
+			case path == "" || slices.ContainsFunc(c.Guard, func(g string) bool { return strings.EqualFold(g, path) }):
+			case len(c.Guard) >= MaxGuard:
+				warnf("guard IGNORED: at most %d programs", MaxGuard)
+			default:
+				c.Guard = append(c.Guard, path)
+			}
 		default:
 			warnf("unknown key: %s", k)
 		}
@@ -333,6 +404,28 @@ func Parse(text string) (Config, []string) {
 			*p.dst = *p.got
 		}
 	}
+	c.AllowCountry = slices.DeleteFunc(c.AllowCountry, func(cc string) bool {
+		blocked := slices.Contains(c.BlockCountry, cc)
+		if blocked {
+			warnf("%s is both blocked and allowed; it stays blocked", cc)
+		}
+		return blocked
+	})
+	if len(c.AllowCountry) == 0 {
+		c.AllowCountry = nil
+	}
+	hosts := c.CheckHosts()
+	c.Sites = slices.DeleteFunc(c.Sites, func(domain string) bool {
+		host, needed := sites.Needed(domain, hosts)
+		if needed {
+			warnf("site %s IGNORED: the address checks need %s", domain, host)
+		}
+		return needed
+	})
+	if len(c.Sites) == 0 {
+		c.Sites = nil
+	}
+	slices.Sort(c.Sites)
 	// The freshness window must leave room for a few checks.
 	if min := 3 * c.Interval; c.MaxUnverified < min {
 		c.MaxUnverified = min

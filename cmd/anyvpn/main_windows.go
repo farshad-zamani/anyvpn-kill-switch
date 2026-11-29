@@ -12,7 +12,6 @@ import "C"
 import (
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 )
 
@@ -20,34 +19,53 @@ import (
 var version = "dev"
 
 func main() {
-	mode, after := "ui", 0
+	mode := "ui"
+	var args []string
 	if len(os.Args) > 1 {
-		mode = strings.ToLower(os.Args[1])
+		mode, args = strings.ToLower(os.Args[1]), os.Args[2:]
 	}
-	// "--after <pid>" is passed when a new version takes over from the old one
-	if len(os.Args) > 3 && os.Args[2] == "--after" {
-		after, _ = strconv.Atoi(os.Args[3])
+	arg := func(i int) string {
+		if i < len(args) {
+			return args[i]
+		}
+		return ""
 	}
 	switch mode {
 	case "ui":
-		if after != 0 {
-			C.sys_wait_process(C.uint32_t(after), 10000)
+		m := parseStartMode(args)
+		if m.after != 0 {
+			C.sys_wait_process(C.uint32_t(m.after), 10000)
 		}
-		runGUI(after != 0)
+		runGUI(m.after != 0)
 		return
 	case "daemon":
-		runDaemon(after)
+		runDaemon(parseStartMode(args))
 		return
 	case "panel":
 		useConsole(true)
 		runPanel()
 		return
+	// used by the installer; they print nothing
+	case "setup-query":
+		os.Exit(setupQuery())
+	case "setup-stop":
+		os.Exit(setupStop(arg(0)))
+	case "setup-finish":
+		os.Exit(setupFinish(arg(0)))
+	case "uninstall":
+		os.Exit(uninstall())
 	}
 	// one line commands, run from a terminal
 	useConsole(false)
 	switch mode {
-	case "start": // start in the tray without opening the window
-		if err := ensureDaemon(); err != nil {
+	case "start": // protect from the tray without opening the window
+		err := ensureDaemon()
+		if err == nil && setupQuery() == setupOff {
+			if !show(call("start", "")) {
+				os.Exit(1)
+			}
+		}
+		if err != nil {
 			fmt.Println(err)
 			os.Exit(1)
 		}
@@ -55,11 +73,15 @@ func main() {
 		if !show(call(mode, "")) {
 			os.Exit(1)
 		}
+	case "shutdown": // turn protection off and leave the tray
+		if !show(call("quit", "")) {
+			os.Exit(1)
+		}
 	case "unlock":
 		unlock()
 	case "version", "--version":
 		fmt.Println("AnyVPN Kill Switch", version, "- made by CloudTart, https://cloudtart.com")
 	default:
-		fmt.Println("usage: AnyVPNKillSwitch [ui|panel|start|status|block|stop|unlock|version]")
+		fmt.Println("usage: AnyVPNKillSwitch [ui|panel|start|status|block|stop|shutdown|unlock|version]")
 	}
 }

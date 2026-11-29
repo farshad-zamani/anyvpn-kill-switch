@@ -63,6 +63,7 @@ const (
  State
   status                     state, addresses, country, detectors
   check                      test the address now
+  start                      turn protection on
   approve                    review the current address and reconnect
   block                      cut the Internet now
   test                       verify that blocking really works on this PC
@@ -70,6 +71,8 @@ const (
   follow ip|country|network  only this address / same country / same country and operator
   country block <code>       never allow Internet from this country (e.g. country block CN)
   country unblock <code>     remove it again
+  country allow <code>       always accept addresses in this country
+  country unallow <code>     remove it again
   range trust <cidr>         always accept a range, e.g. range trust 203.0.113.0/24
   range trust current [bits] accept the range around the current address (default /24)
   range block <cidr|current> never accept a range
@@ -79,10 +82,17 @@ const (
   allow pick                 choose it from a list so it can reconnect while blocked
   allow list | add <path> | remove <n>
   adapter auto|always|off    lock traffic to the current adapter
+ Programs online only while protected
+  guard pick                 choose running programs
+  guard list | add <path> | remove <n>
+ Sites open only while protected
+  site list | add <domain> | remove <domain or n>
  Other
+  autostart on|off           start with Windows
   update [check|install]     look for a new version / install it
   restart                    restart protection (after an update)
-  stop                       turn protection OFF and exit
+  stop                       turn protection OFF (stays in the tray)
+  shutdown                   turn protection off and close the program
   exit                       close this window (protection keeps running)
 `
 )
@@ -96,7 +106,7 @@ func show(r response, err error) bool {
 		fmt.Println(red + r.Text + reset)
 	default:
 		colored := r.Text
-		for word, color := range map[string]string{"PROTECTED": green, "BLOCKED": red, "PAUSED": yellow} {
+		for word, color := range map[string]string{"PROTECTED": green, "BLOCKED": red, "PAUSED": yellow, "OFF": yellow} {
 			colored = strings.Replace(colored, "State    : "+word, "State    : "+color+word+reset, 1)
 		}
 		colored = strings.ReplaceAll(colored, "WARNING  :", yellow+"WARNING  :"+reset)
@@ -122,8 +132,9 @@ func approveFlow(in *bufio.Scanner) {
 	show(call("approve", strconv.Itoa(r.ID)))
 }
 
-// pickFlow lets the user allow a running program without typing its path.
-func pickFlow(in *bufio.Scanner) {
+// pickFlow lets the user allow (cmd "allow") or protect (cmd "guard") a running
+// program without typing its path.
+func pickFlow(in *bufio.Scanner, cmd string) {
 	r, err := call("procs", "")
 	if err != nil || !r.OK {
 		show(r, err)
@@ -146,8 +157,12 @@ func pickFlow(in *bufio.Scanner) {
 		fmt.Println("No programs found. Start your VPN program first.")
 		return
 	}
-	fmt.Println(yellow + "Allow ONLY your VPN program. It stays online while everything else is blocked." + reset)
-	fmt.Println(yellow + "For a PROXY type client (system proxy) this lets your browser leak through it." + reset)
+	if cmd == "allow" {
+		fmt.Println(yellow + "Allow ONLY your VPN program. It stays online while everything else is blocked." + reset)
+		fmt.Println(yellow + "For a PROXY type client (system proxy) this lets your browser leak through it." + reset)
+	} else {
+		fmt.Println(yellow + "The chosen programs get no Internet unless protection is on and shows PROTECTED." + reset)
+	}
 	fmt.Print("Numbers, separated by spaces (Enter to cancel): ")
 	if !in.Scan() {
 		return
@@ -158,7 +173,7 @@ func pickFlow(in *bufio.Scanner) {
 		if err != nil || n < 1 || n > len(paths) {
 			continue
 		}
-		a, err := call("allow-add", paths[n-1])
+		a, err := call(cmd+"-add", paths[n-1])
 		if err != nil || !a.OK {
 			show(a, err)
 			return
@@ -169,7 +184,7 @@ func pickFlow(in *bufio.Scanner) {
 		fmt.Println("Cancelled.")
 		return
 	}
-	show(call("allow-list", ""))
+	show(call(cmd+"-list", ""))
 }
 
 func runPanel() {
@@ -184,7 +199,7 @@ func runPanel() {
 	}
 	for i := 0; i < 30; i++ { // give the first lock a moment
 		r, err := call("ping", "")
-		if err != nil || engine.State(r.State) != engine.Learning {
+		if err != nil || r.Text == "off" || engine.State(r.State) != engine.Learning {
 			break
 		}
 		if i == 0 {
@@ -222,8 +237,20 @@ func runPanel() {
 			fmt.Print(help)
 		case "exit", "quit":
 			return
-		case "status", "check", "block", "test":
+		case "status", "check", "block", "test", "start":
 			show(call(word, ""))
+			if word == "start" {
+				time.Sleep(time.Second) // the program is handing over to itself
+			}
+		case "autostart":
+			show(call(word, rest))
+		case "shutdown":
+			fmt.Print("Turn protection off and close the program? type y: ")
+			if in.Scan() && strings.EqualFold(strings.TrimSpace(in.Text()), "y") {
+				if show(call("quit", "")) {
+					return
+				}
+			}
 		case "follow", "country", "range", "adapter", "lookup":
 			show(call(word, rest))
 		case "approve":
@@ -244,16 +271,31 @@ func runPanel() {
 				sub = "list"
 			}
 			if strings.EqualFold(sub, "pick") {
-				pickFlow(in)
+				pickFlow(in, "allow")
 				continue
 			}
 			show(call("allow-"+strings.ToLower(sub), arg))
+		case "guard":
+			sub, arg, _ := strings.Cut(rest, " ")
+			if sub == "" {
+				sub = "list"
+			}
+			if strings.EqualFold(sub, "pick") {
+				pickFlow(in, "guard")
+				continue
+			}
+			show(call("guard-"+strings.ToLower(sub), arg))
+		case "site":
+			sub, arg, _ := strings.Cut(rest, " ")
+			if sub == "" {
+				sub = "list"
+			}
+			show(call("site-"+strings.ToLower(sub), arg))
 		case "stop":
 			fmt.Print("Turn protection OFF? type y: ")
 			if in.Scan() && strings.EqualFold(strings.TrimSpace(in.Text()), "y") {
-				if show(call("stop", "")) {
-					return
-				}
+				show(call("stop", ""))
+				time.Sleep(time.Second)
 			}
 		default:
 			fmt.Println("Unknown command. Type 'help'.")
@@ -261,18 +303,14 @@ func runPanel() {
 	}
 }
 
-// unlock is the emergency command: remove every filter even if the program is gone.
+// unlock is the emergency command: remove every filter, also the blocks of the
+// protected programs, even if the program is gone.
 func unlock() {
-	if _, err := call("ping", ""); err == nil {
-		show(call("stop", ""))
-		return
-	}
-	if C.wf_leftover() == 0 {
-		fmt.Println("No block filters found; removing any remaining objects.")
-	}
-	if err := wfErr(C.wf_remove_all()); err != nil {
-		fmt.Println("Failed:", err, "(restarting Windows also clears the filters)")
+	stopRunning()
+	if err := removeAll(); err != nil {
+		fmt.Println("Failed:", err, "(run this from an Administrator terminal)")
 		os.Exit(1)
 	}
-	fmt.Println("All AnyVPN Kill Switch filters removed. The Internet is no longer blocked by this tool.")
+	fmt.Println("All AnyVPN Kill Switch filters and site blocks removed. The Internet is no longer blocked by this tool.")
+	fmt.Println("Protected programs and sites are blocked again the next time the program runs, unless you remove them from its lists.")
 }

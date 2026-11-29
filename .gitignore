@@ -10,6 +10,7 @@ anyvpn.log
 anyvpn.log.old
 anyvpn-crash.log
 anyvpn-history.json
+anyvpn-state.json
 *.tmp
 *.old
 

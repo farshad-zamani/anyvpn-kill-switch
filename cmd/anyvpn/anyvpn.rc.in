@@ -1,5 +1,9 @@
 1 24 "anyvpn.manifest"
 1 ICON "app.ico"
+11 ICON "icon-off.ico"
+12 ICON "icon-on.ico"
+13 ICON "icon-paused.ico"
+14 ICON "icon-blocked.ico"
 2 BITMAP "brand.bmp"
 
 1 VERSIONINFO
