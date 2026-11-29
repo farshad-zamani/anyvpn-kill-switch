@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -682,17 +683,26 @@ func (d *Daemon) historyCmd(arg string) (string, error) {
 	return d.policyText(), nil
 }
 
-// selfTest checks that another program really is cut off while blocked.
-func (d *Daemon) selfTest(s *session) string {
-	// A service addressed by IP is the honest test: DNS is closed while blocked,
-	// so a name would fail even if the traffic itself could get out.
-	svc := d.cfg.Services4[0]
-	for _, x := range d.cfg.Services4 {
-		if _, err := netip.ParseAddr(host(x)); err == nil {
-			svc = x
-			break
+// testAddress is what the self test asks for. A service addressed by IP is the
+// honest test: DNS is closed while blocked, so a name would fail even if the
+// traffic itself could get out. It must not be on this computer, which is always
+// reachable.
+func testAddress(services []string) string {
+	for _, x := range services {
+		u, err := url.Parse(x)
+		if err != nil {
+			continue
+		}
+		if a, err := netip.ParseAddr(u.Hostname()); err == nil && !a.IsLoopback() {
+			return x
 		}
 	}
+	return "http://1.1.1.1/"
+}
+
+// selfTest checks that another program really is cut off while blocked.
+func (d *Daemon) selfTest(s *session) string {
+	svc := testAddress(d.cfg.Services4)
 	run := func() error {
 		cmd, err := d.p.TestCommand(svc)
 		if err != nil {

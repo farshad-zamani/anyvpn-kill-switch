@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -172,8 +173,8 @@ func TestDNSAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	var asked string
-	one := func(name string) netip.Addr { asked = name; return ip }
+	var asked atomic.Value // the server calls from its own goroutine
+	one := func(name string) netip.Addr { asked.Store(name); return ip }
 	go ServeDNS(c, one)
 	// the system resolver code of Go checks the answers for us
 	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -183,8 +184,8 @@ func TestDNSAnswer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ips, err := r.LookupNetIP(ctx, "ip4", "deep.sub.blocked-site.test.")
-	if err != nil || len(ips) != 1 || ips[0].Unmap() != ip || asked != "deep.sub.blocked-site.test" {
-		t.Fatal(ips, err, asked)
+	if err != nil || len(ips) != 1 || ips[0].Unmap() != ip || asked.Load() != "deep.sub.blocked-site.test" {
+		t.Fatal(ips, err, asked.Load())
 	}
 	for _, junk := range [][]byte{nil, {1, 2, 3}, make([]byte, 12), {0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 63}} {
 		if Answer(junk, one) != nil {

@@ -435,3 +435,15 @@ func TestUpdateCheckOnlyWhileProtected(t *testing.T) {
 		t.Fatal(v.Update)
 	}
 }
+
+func TestSelfTestNeverAsksThisComputer(t *testing.T) {
+	for want, services := range map[string][]string{
+		"https://1.1.1.1/cdn-cgi/trace": {"https://example.test/ip", "https://1.1.1.1/cdn-cgi/trace"},
+		"http://10.200.0.1:8080/":       {"http://10.200.0.1:8080/"},
+		"http://1.1.1.1/":               {"http://127.0.0.1:8765/", "http://[::1]:9/", "https://api.example.test"},
+	} {
+		if got := testAddress(services); got != want {
+			t.Fatal(services, got)
+		}
+	}
+}
