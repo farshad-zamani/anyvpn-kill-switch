@@ -1,5 +1,6 @@
 // Command icongen draws the program's icons: a shield (protection) carrying the
-// power switch sign (the kill switch), one colour for each state.
+// power switch sign (the kill switch) between waves (the Internet connection it
+// guards), one colour for each state.
 //
 //	go run ./tools/icongen
 //
@@ -114,36 +115,85 @@ func mix(a, b color.NRGBA, t float64) color.NRGBA {
 	return color.NRGBA{f(a.R, b.R), f(a.G, b.G), f(a.B, b.B), 255}
 }
 
+// look is the layout at one size, in a square of side 1.
+type look struct {
+	shield float64   // size of the shield
+	waves  []float64 // radii of the wave arcs on both sides
+	width  float64   // of a wave
+	span   float64   // half angle of a wave, in degrees
+}
+
+// Small icons carry one heavy wave on each side, large ones two light ones.
+func lookFor(size int) look {
+	switch {
+	case size <= 20:
+		return look{0.76, []float64{0.468}, 0.064, 30}
+	case size <= 24:
+		return look{0.70, []float64{0.452}, 0.084, 33}
+	case size <= 48:
+		return look{0.63, []float64{0.395, 0.474}, 0.05, 36}
+	}
+	return look{0.62, []float64{0.40, 0.475}, 0.042, 37}
+}
+
+// wave reports on which arc (x, y) lies, or -1.
+func wave(x, y float64, l look) int {
+	dx, dy := math.Abs(x-0.5), math.Abs(y-0.5) // all four quadrants alike
+	span := l.span * math.Pi / 180
+	for i, r := range l.waves {
+		if math.Atan2(dy, dx) <= span && math.Abs(math.Hypot(dx, dy)-r) <= l.width/2 {
+			return i
+		}
+		if math.Hypot(dx-r*math.Cos(span), dy-r*math.Sin(span)) <= l.width/2 { // round ends
+			return i
+		}
+	}
+	return -1
+}
+
 func draw(size int, p palette) *image.NRGBA {
 	const ss = 8 // samples per pixel and direction
 	poly := shield()
 	// small icons need heavier lines to stay readable
-	radius, width := 0.215, 0.095
-	if size <= 24 {
-		radius, width = 0.23, 0.125
-	} else if size <= 40 {
-		radius, width = 0.222, 0.11
+	radius, width := 0.22, 0.10
+	if size <= 20 {
+		radius, width = 0.245, 0.158
+	} else if size <= 24 {
+		radius, width = 0.235, 0.14
+	} else if size <= 48 {
+		radius, width = 0.228, 0.115
 	}
-	rim := math.Max(1.0/float64(size), 0.028)
+	l := lookFor(size)
+	rim := math.Max(1.0/float64(size), 0.02) / l.shield
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
 	for py := range size {
 		for px := range size {
-			var r, g, b, n float64
+			var r, g, b, n float64 // colour weighted by coverage and opacity
 			for sy := range ss {
 				for sx := range ss {
 					x := (float64(px) + (float64(sx)+0.5)/ss) / float64(size)
 					y := (float64(py) + (float64(sy)+0.5)/ss) / float64(size)
-					if !inside(poly, x, y) {
+					var c color.NRGBA
+					alpha := 1.0
+					// the shield is drawn in its own coordinates
+					u, v := 0.5+(x-0.5)/l.shield, 0.5+(y-0.5)/l.shield
+					if inside(poly, u, v) {
+						c = mix(p.top, p.bottom, (v-0.1)/0.8)
+						if edgeDistance(poly, u, v) < rim {
+							c = mix(c, p.edge, 0.75)
+						}
+						if power(u, v, radius, width) {
+							c = color.NRGBA{255, 255, 255, 255}
+						}
+					} else if i := wave(x, y, l); i >= 0 {
+						c = mix(p.top, p.bottom, 0.45)
+						if i > 0 {
+							alpha = 0.7 // the signal fades outwards
+						}
+					} else {
 						continue
 					}
-					c := mix(p.top, p.bottom, (y-0.1)/0.8)
-					if edgeDistance(poly, x, y) < rim {
-						c = mix(c, p.edge, 0.75)
-					}
-					if power(x, y, radius, width) {
-						c = color.NRGBA{255, 255, 255, 255}
-					}
-					r, g, b, n = r+float64(c.R), g+float64(c.G), b+float64(c.B), n+1
+					r, g, b, n = r+alpha*float64(c.R), g+alpha*float64(c.G), b+alpha*float64(c.B), n+alpha
 				}
 			}
 			if n > 0 {
