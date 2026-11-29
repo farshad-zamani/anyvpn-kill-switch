@@ -182,9 +182,12 @@ check "the page is served" "curl -s -m 5 http://127.0.0.1:$port/ | grep -q 'AnyV
 say "uninstall"
 anyvpn on
 reaches PROTECTED
+refuse "cleanup is refused while the service runs" 'anyvpn cleanup'
+check "and removed nothing" 'nft list table inet anyvpn'
+# at once, as uninstallers do: cleanup has to wait for the service to end
 kill -TERM $DAEMON
-wait $DAEMON 2>/dev/null
 anyvpn cleanup
+wait $DAEMON 2>/dev/null
 check "no rules of any kind" '! nft list ruleset | grep -q anyvpn'
 check "the hosts file is as before" 'diff /etc/hosts /tmp/hosts.before'
 check "the Internet is open" web

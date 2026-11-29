@@ -69,6 +69,7 @@ check "open" web
 say "remove"
 check "the uninstaller runs" '/usr/local/share/anyvpn/uninstall.sh --purge'
 check "the program is gone" '! test -e /usr/local/bin/anyvpn'
+check "no process is left" '! pgrep -f "/usr/local/bin/anyvpn"'
 check "the anchor is empty" '[[ -z $(pfctl -a com.apple/250.anyvpn -sr 2>/dev/null) ]]'
 check "the Internet is open" web
 

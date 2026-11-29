@@ -56,6 +56,33 @@ func dirs() daemon.Dirs {
 
 func socketPath() string { return filepath.Join(dirs().Run, "control.sock") }
 
+// held keeps the lock of this process until it ends.
+var held *os.File
+
+// lock waits until no service is running, and keeps others out as long as this
+// process lives. A service that is stopping has closed its control socket long
+// before it has finished with the firewall.
+func lock(wait time.Duration) error {
+	if err := os.MkdirAll(dirs().Run, 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dirs().Run, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	for deadline := time.Now().Add(wait); ; time.Sleep(100 * time.Millisecond) {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			held = f
+			return nil
+		}
+		if time.Now().After(deadline) {
+			f.Close()
+			return errors.New("the protection service is running")
+		}
+	}
+}
+
 const help = `AnyVPN Kill Switch %s - made by CloudTart, https://cloudtart.com
 
 usage: sudo anyvpn <command>      (the window: anyvpn ui)
@@ -140,13 +167,9 @@ func main() {
 
 func runDaemon() int {
 	dir := dirs()
-	if err := os.MkdirAll(dir.Run, 0o755); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	if c, err := net.Dial("unix", socketPath()); err == nil {
-		c.Close()
-		fmt.Fprintln(os.Stderr, "The protection service is running already.")
+	// after an update the previous service may still be ending
+	if err := lock(20 * time.Second); err != nil {
+		fmt.Fprintln(os.Stderr, "The protection service is running already, or:", err)
 		return 1
 	}
 	p, err := newPlatform(dir)
@@ -225,8 +248,13 @@ func ready() {
 }
 
 func cleanup() int {
+	// a running service would block the protected sites again at once; one that
+	// is just stopping is waited for, or it would undo the cleaning
+	wait := 30 * time.Second
 	if _, err := call("ping", ""); err == nil {
-		// it would block the protected sites again at once
+		wait = 0
+	}
+	if err := lock(wait); err != nil {
 		fmt.Println("Stop the service first:", stopHint())
 		return 1
 	}
@@ -333,6 +361,10 @@ func command(name string, args []string) int {
 			return show(r, err)
 		}
 		// without the service the rules of the kill switch are removed directly
+		if err := lock(30 * time.Second); err != nil {
+			fmt.Println(err)
+			return 1
+		}
 		p, err := newPlatform(dirs())
 		if err == nil {
 			err = p.Remove()
