@@ -185,18 +185,19 @@ FAR=198.51.100.1 # a server on the Internet, reached through whatever is the def
 ip netns exec inet ip addr add $FAR/32 dev lo
 if command -v wg >/dev/null && ip link add wg-test type wireguard 2>/dev/null; then
 	ip link del wg-test
-	umask 077
-	wg genkey >/tmp/server.key
-	wg genkey >/tmp/client.key
+	# where WireGuard keeps keys: some hosts confine "wg" to this folder
+	KEYS=/etc/wireguard
+	mkdir -p $KEYS
+	(umask 077 && wg genkey >$KEYS/server.key && wg genkey >$KEYS/client.key)
 	ip netns exec inet ip link add wg-srv type wireguard
-	ip netns exec inet wg set wg-srv listen-port 51820 private-key /tmp/server.key \
-		peer "$(wg pubkey </tmp/client.key)" allowed-ips 10.8.0.2/32
+	ip netns exec inet wg set wg-srv listen-port 51820 private-key $KEYS/server.key \
+		peer "$(wg pubkey <$KEYS/client.key)" allowed-ips 10.8.0.2/32
 	ip netns exec inet ip addr add 10.8.0.1/24 dev wg-srv
 	ip netns exec inet ip link set wg-srv up
 	# as wg-quick does: everything through the tunnel, except its own packets
 	vpn_up() {
 		ip link add wg0 type wireguard
-		wg set wg0 private-key /tmp/client.key fwmark 51820 peer "$(wg pubkey </tmp/server.key)" \
+		wg set wg0 private-key $KEYS/client.key fwmark 51820 peer "$(wg pubkey <$KEYS/server.key)" \
 			endpoint 10.200.0.1:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 1
 		ip addr add 10.8.0.2/24 dev wg0
 		ip link set wg0 up
