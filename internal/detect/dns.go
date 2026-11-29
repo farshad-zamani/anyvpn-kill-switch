@@ -90,7 +90,7 @@ func dnsAnswers(b []byte, id, kind uint16) ([]netip.Addr, error) {
 }
 
 // askDNS asks server ("address:port") for host, without the hosts file.
-func askDNS(ctx context.Context, server, network, host string) ([]netip.Addr, error) {
+func askDNS(ctx context.Context, d net.Dialer, server, network, host string) ([]netip.Addr, error) {
 	kind := uint16(dnsA)
 	if network == "ip6" {
 		kind = dnsAAAA
@@ -104,7 +104,6 @@ func askDNS(ctx context.Context, server, network, host string) ([]netip.Addr, er
 	if err != nil {
 		return nil, err
 	}
-	var d net.Dialer
 	conn, err := d.DialContext(ctx, "udp", server)
 	if err != nil {
 		return nil, err

@@ -1,0 +1,24 @@
+[Unit]
+Description=AnyVPN Kill Switch
+Documentation=https://github.com/farshad-zamani/anyvpn-kill-switch
+# the kill switch is in place before the network comes up
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+After=local-fs.target systemd-sysctl.service nftables.service firewalld.service
+Conflicts=shutdown.target
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/anyvpn daemon
+Restart=always
+RestartSec=1
+TimeoutStopSec=15
+RuntimeDirectory=anyvpn
+# the markers there say whether protection was on when the service restarted
+RuntimeDirectoryPreserve=yes
+StateDirectory=anyvpn
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+	systemctl daemon-reload || true
+	systemctl enable anyvpn.service >/dev/null 2>&1 || true
+	# an update keeps protecting: the new service takes over the rules
+	systemctl restart anyvpn.service || true
+fi
+if [ "$1" = configure ]; then
+	echo "AnyVPN Kill Switch is installed. Open its window with:  anyvpn ui   (commands: anyvpn help)"
+fi

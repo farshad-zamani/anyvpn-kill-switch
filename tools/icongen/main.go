@@ -5,7 +5,9 @@
 //	go run ./tools/icongen
 //
 // It writes cmd/anyvpn/app.ico (the program file and shortcuts), one icon per
-// state beside it (window, task bar and tray) and docs/icon.png.
+// state beside it (window, task bar and tray) and docs/icon.png; for the web
+// window of Linux and macOS one picture per state, and the icons of their
+// packages in packaging/.
 package main
 
 import (
@@ -18,6 +20,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 var sizes = []int{16, 20, 24, 32, 40, 48, 64, 128, 256}
@@ -263,7 +266,37 @@ func ico(p palette) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+func picture(size int, p palette) []byte {
+	var b bytes.Buffer
+	if err := png.Encode(&b, draw(size, p)); err != nil {
+		log.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// icns is the macOS icon file: PNG pictures with a four letter kind each.
+func icns(p palette) []byte {
+	var body bytes.Buffer
+	for _, e := range []struct {
+		kind string
+		size int
+	}{{"icp4", 16}, {"icp5", 32}, {"ic07", 128}, {"ic08", 256}, {"ic09", 512}} {
+		data := picture(e.size, p)
+		body.WriteString(e.kind)
+		binary.Write(&body, binary.BigEndian, uint32(len(data)+8))
+		body.Write(data)
+	}
+	var out bytes.Buffer
+	out.WriteString("icns")
+	binary.Write(&out, binary.BigEndian, uint32(body.Len()+8))
+	out.Write(body.Bytes())
+	return out.Bytes()
+}
+
 func write(path string, data []byte) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		log.Fatal(err)
+	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		log.Fatal(err)
 	}
@@ -282,13 +315,13 @@ func main() {
 			log.Fatal(err)
 		}
 		write(filepath.Join(dir, s.file), data)
+		state := strings.TrimSuffix(s.file, ".ico")
+		write(filepath.Join("internal", "webui", "ui", state+".png"), picture(64, s.p))
 		if s.file == "icon-on.ico" {
 			write(filepath.Join(dir, "app.ico"), data)
-			var b bytes.Buffer
-			if err := png.Encode(&b, draw(128, s.p)); err != nil {
-				log.Fatal(err)
-			}
-			write(filepath.Join("docs", "icon.png"), b.Bytes())
+			write(filepath.Join("docs", "icon.png"), picture(128, s.p))
+			write(filepath.Join("packaging", "linux", "anyvpn.png"), picture(256, s.p))
+			write(filepath.Join("packaging", "macos", "anyvpn.icns"), icns(s.p))
 		}
 	}
 }

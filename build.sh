@@ -1,8 +1,9 @@
 #!/bin/sh
-# Cross-build on Linux with Go 1.24+ and mingw-w64.
+# Cross-build the Windows program on Linux with Go 1.24+ and mingw-w64.
+# (The Linux and macOS programs are built by packaging/*/build.sh.)
 set -e
 cd "$(dirname "$0")"
-VERSION="${1:-1.2.1}"
+VERSION="${1:-$(cat VERSION)}"
 go test ./internal/...
 export CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-gcc
 trap 'rm -f cmd/anyvpn/rsrc_windows_amd64.syso cmd/anyvpn/anyvpn.gen.rc' EXIT

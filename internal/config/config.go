@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"slices"
@@ -26,6 +27,9 @@ const (
 
 // MaxGuard is how many programs can be protected.
 const MaxGuard = 64
+
+// DefaultUIPort is where the web interface of Linux and macOS listens.
+const DefaultUIPort = 47800
 
 // Config is the whole of anyvpn.ini.
 type Config struct {
@@ -49,11 +53,16 @@ type Config struct {
 	Guard         []string // programs that get Internet only while protected
 	Sites         []string // domains that open only while protected
 	BrowserDNS    bool     // keep browsers on Windows DNS while sites are listed
-	Services4     []string
-	Services6     []string
-	Sentinels     []string
-	STUNServers   []string
-	Allow         []string
+
+	// Linux and macOS. Windows allows the VPN by program (Allow) instead.
+	VPNServers  []string // servers of the VPN, reachable also while blocked
+	Autostart   bool     // protect from system start
+	UIPort      int      // port of the local web interface
+	Services4   []string
+	Services6   []string
+	Sentinels   []string
+	STUNServers []string
+	Allow       []string
 }
 
 // Default returns the settings used when anyvpn.ini says nothing.
@@ -70,6 +79,7 @@ func Default() Config {
 		UpdateCheck:   true,
 		AutoResume:    true,
 		BrowserDNS:    true,
+		UIPort:        DefaultUIPort,
 		Follow:        policy.FollowIP,
 		IPv4Prefix:    32,
 		Services4: []string{
@@ -121,6 +131,30 @@ func NormalizeCountry(s string) (string, error) {
 		s = "GB"
 	}
 	return s, nil
+}
+
+// ParseServer reads a VPN server: an address or a host name, with an optional
+// port that is dropped (everything to that server is allowed).
+func ParseServer(s string) (string, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if a, err := netip.ParseAddr(strings.Trim(s, "[]")); err == nil {
+		return a.Unmap().String(), nil
+	}
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		s = h
+	}
+	if a, err := netip.ParseAddr(s); err == nil {
+		return a.Unmap().String(), nil
+	}
+	domain, err := sites.Normalize(s)
+	if err != nil || !strings.Contains(s, ".") {
+		return "", fmt.Errorf("%q is not a server address or name", s)
+	}
+	// Normalize drops "www." and "m.": keep the name as written
+	if domain != s {
+		domain = s
+	}
+	return domain, nil
 }
 
 // ParseRange accepts a CIDR range or a single address.
@@ -238,6 +272,18 @@ func (c Config) Render() string {
 	w("# While sites are listed, browser policies turn off the browsers' own DNS, so that every")
 	w("# subdomain is blocked (Chrome, Edge, Brave, Firefox; they may say they are managed).")
 	w("browser_dns = %v", c.BrowserDNS)
+	// written only where used, so that the Windows file stays as it is
+	if len(c.VPNServers) > 0 || c.Autostart || (c.UIPort != 0 && c.UIPort != DefaultUIPort) {
+		w("")
+		w("# --- Linux and macOS ---")
+		w("# Servers of the VPN, reachable also while blocked: address or name, one per line")
+		for _, s := range c.VPNServers {
+			w("vpn_server = %s", s)
+		}
+		w("# Protect from system start: closed until an accepted address is seen")
+		w("autostart = %v", c.Autostart)
+		w("ui_port = %d", c.UIPort)
+	}
 	return b.String()
 }
 
@@ -342,6 +388,19 @@ func Parse(text string) (Config, []string) {
 			boolean(&c.AutoResume)
 		case "browser_dns":
 			boolean(&c.BrowserDNS)
+		case "vpn_server":
+			host, err := ParseServer(v)
+			if err != nil {
+				warnf("vpn_server IGNORED: %v", err)
+				break
+			}
+			if !slices.Contains(c.VPNServers, host) {
+				c.VPNServers = append(c.VPNServers, host)
+			}
+		case "autostart":
+			boolean(&c.Autostart)
+		case "ui_port":
+			num(1024, 65535, func(n int) { c.UIPort = n })
 		case "ipv4_prefix":
 			num(16, 32, func(n int) { c.IPv4Prefix = n })
 		case "block_country":

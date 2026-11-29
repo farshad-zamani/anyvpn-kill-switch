@@ -1,0 +1,5 @@
+#!/bin/sh
+# An update: the running program closes the Internet and ends, and the new one
+# takes over its rules.
+/bin/launchctl bootout system/com.cloudtart.anyvpn 2>/dev/null || true
+exit 0

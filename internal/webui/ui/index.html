@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AnyVPN Kill Switch</title>
+<link rel="icon" id="favicon" href="icon-off.png">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<div id="locked" class="locked" hidden>
+  <img src="icon-off.png" alt="" width="64" height="64">
+  <h1>Open the window again</h1>
+  <p id="locked-text">For safety this page works only when it is opened by the program.</p>
+  <p>Run <code>anyvpn ui</code> in a terminal, or use the <strong>AnyVPN Kill Switch</strong> application icon.</p>
+</div>
+
+<div id="app" hidden>
+  <header id="header" class="gray">
+    <img id="header-icon" src="icon-off.png" alt="" width="52" height="52">
+    <div class="titles">
+      <h1 id="headline" aria-live="polite">Starting</h1>
+      <p id="detail"></p>
+    </div>
+    <button id="power" type="button">Turn off</button>
+  </header>
+
+  <p id="warning" class="warning" role="alert" hidden></p>
+
+  <nav class="actions">
+    <button id="approve" type="button" class="primary">Approve address</button>
+    <button id="block" type="button">Block now</button>
+    <button id="check" type="button">Check now</button>
+    <button id="test" type="button">Test blocking</button>
+    <label class="follow">Accept:
+      <select id="follow">
+        <option value="ip">Only this address</option>
+        <option value="country">Same country</option>
+        <option value="network">Same country + provider</option>
+      </select>
+    </label>
+  </nav>
+
+  <main>
+    <div class="column countries">
+      <section>
+        <h2>No Internet from these countries</h2>
+        <ul id="blocked" class="list" data-empty="No country is blocked"></ul>
+        <form id="add-blocked" class="row">
+          <select aria-label="Country to block"></select>
+          <button>Block</button>
+        </form>
+      </section>
+      <section>
+        <h2>Always allow these countries</h2>
+        <ul id="always" class="list" data-empty="No country is always allowed"></ul>
+        <form id="add-always" class="row">
+          <select aria-label="Country to always allow"></select>
+          <button>Allow</button>
+        </form>
+      </section>
+    </div>
+
+    <section class="addresses">
+      <h2>Accepted addresses</h2>
+      <div class="table">
+        <table>
+          <thead>
+            <tr><th class="pick"><input type="checkbox" id="pick-all" aria-label="Select all"></th><th>Address</th><th>Country</th><th>Provider</th><th>Status</th><th>Last used</th></tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <p id="no-rows" class="empty">Addresses appear here after the first check.</p>
+      </div>
+      <div class="row wrap">
+        <button type="button" data-rows="allow">Always allow</button>
+        <button type="button" data-rows="block">Never allow</button>
+        <button type="button" data-rows="remove">Remove</button>
+        <span class="hint">Shift-click selects several</span>
+      </div>
+      <div class="row">
+        <label for="range-size">Range from the selected rows:</label>
+        <select id="range-size">
+          <option value="0">256 addresses around each (/24)</option>
+          <option value="1">65,536 addresses around each (/16)</option>
+          <option value="2">Just wide enough for all selected</option>
+        </select>
+      </div>
+      <form id="add-range" class="row">
+        <input id="range" placeholder="Select rows above, or type e.g. 203.0.113.0/24" aria-label="Range" autocomplete="off" spellcheck="false">
+        <button>Always allow this range</button>
+      </form>
+      <p id="range-hint" class="hint"></p>
+    </section>
+
+    <div class="column extras">
+      <section>
+        <h2>VPN servers</h2>
+        <p class="hint">Reachable even while blocked, so the VPN can reconnect.</p>
+        <ul id="servers" class="list" data-empty="None added"></ul>
+        <form id="add-server" class="row">
+          <input placeholder="Address or name" aria-label="VPN server address or name" autocomplete="off" spellcheck="false">
+          <button>Add</button>
+        </form>
+        <p id="found" class="hint"></p>
+      </section>
+      <section>
+        <h2>Sites only while protected</h2>
+        <ul id="sites" class="list" data-empty="No site is protected"></ul>
+        <form id="add-site" class="row">
+          <input placeholder="example.com" aria-label="Website to protect" autocomplete="off" spellcheck="false">
+          <button>Add site</button>
+        </form>
+        <p id="site-note" class="hint">Subdomains are included.</p>
+      </section>
+    </div>
+  </main>
+
+  <label class="autostart">
+    <input type="checkbox" id="autostart">
+    Protect the Internet from the beginning, when the computer starts
+  </label>
+  <p id="info" class="info"></p>
+
+  <footer>
+    <div>
+      <p>Made by CloudTart &middot; <a href="https://cloudtart.com/?utm_source=anyvpn-kill-switch&amp;utm_medium=app" target="_blank" rel="noopener noreferrer">cloudtart.com</a></p>
+      <p class="hint">Web Design &middot; SEO &middot; Digital Marketing &mdash; Need a website or better Google rankings? <a href="https://cloudtart.com/contact/?utm_source=anyvpn-kill-switch&amp;utm_medium=app" target="_blank" rel="noopener noreferrer">Talk to CloudTart.</a></p>
+    </div>
+    <p class="version"><span id="version"></span> &middot; <a id="update" href="#">Check for updates</a></p>
+  </footer>
+</div>
+
+<dialog id="dialog">
+  <form method="dialog">
+    <p id="dialog-text"></p>
+    <menu>
+      <button value="no" id="dialog-no">Cancel</button>
+      <button value="yes" id="dialog-yes" class="primary">OK</button>
+    </menu>
+  </form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

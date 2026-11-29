@@ -31,3 +31,72 @@ jobs:
           path: |
             AnyVPNKillSwitch.exe
             AnyVPNKillSwitch-Setup.exe
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Unit tests
+        run: |
+          go vet ./internal/... ./cmd/anyvpn-unix
+          go test -race ./internal/...
+      - name: Build the packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rpm nftables
+          version=$(cat VERSION)
+          packaging/linux/build.sh "$version" amd64 dist
+          packaging/linux/build.sh "$version" arm64 dist
+          mkdir -p work && tar -C work -xzf dist/anyvpn-kill-switch-linux-amd64.tar.gz --strip-components=1
+      - name: Kill switch on a real kernel (in a container)
+        run: sh test/linux/run.sh work/anyvpn
+      - name: Protected sites with systemd-resolved
+        run: sudo bash test/linux/resolved.sh work/anyvpn
+      - name: The .deb with systemd and real services
+        run: |
+          sudo rm -rf /etc/anyvpn /var/lib/anyvpn /run/anyvpn
+          sudo bash test/linux/package.sh dist/anyvpn-kill-switch_amd64.deb
+      - name: The .rpm installs on Fedora
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" fedora:latest bash -c \
+            'dnf install -y /dist/anyvpn-kill-switch.x86_64.rpm >/dev/null && anyvpn version && dnf remove -y anyvpn-kill-switch >/dev/null && ! test -e /usr/bin/anyvpn'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anyvpn-linux
+          path: dist/
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Unit tests
+        run: |
+          go vet ./internal/... ./cmd/anyvpn-unix
+          go test ./internal/...
+      - name: Build the package
+        run: |
+          packaging/macos/build.sh "$(cat VERSION)" dist
+          mkdir -p work
+          CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$(cat VERSION)" -o work/anyvpn ./cmd/anyvpn-unix
+      - name: Kill switch with the real packet filter
+        timeout-minutes: 8
+        run: sudo bash test/macos/integration.sh work/anyvpn
+      - name: The .pkg with launchd and real services
+        timeout-minutes: 8
+        run: |
+          sudo rm -rf /etc/anyvpn /var/db/anyvpn /var/run/anyvpn
+          sudo bash test/macos/package.sh dist/AnyVPNKillSwitch-macos.pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anyvpn-macos
+          path: dist/
+          if-no-files-found: error

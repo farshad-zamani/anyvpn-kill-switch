@@ -96,7 +96,7 @@ func (p *Prober) STUN(ctx context.Context, server string) (netip.Addr, error) {
 	if err != nil {
 		return netip.Addr{}, err
 	}
-	var d net.Dialer
+	d := p.Dialer()
 	conn, err := d.DialContext(ctx, "udp4", net.JoinHostPort(ips[0].Unmap().String(), port))
 	if err != nil {
 		return netip.Addr{}, err

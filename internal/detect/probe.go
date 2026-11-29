@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"anyvpn/internal/policy"
@@ -134,7 +135,16 @@ type Prober struct {
 	// Servers lists the DNS servers of the local adapters. It may be nil.
 	// Set it before the prober is used.
 	Servers func() []netip.Addr
+
+	// Control, if set, is applied to every socket the prober opens, for example to
+	// mark them so that the kill switch lets them through. Names are then only
+	// asked from Servers: the system resolver's own queries are not marked and
+	// would be blocked. Set it before the prober is used.
+	Control func(network, address string, c syscall.RawConn) error
 }
+
+// Dialer makes the sockets of this program.
+func (p *Prober) Dialer() net.Dialer { return net.Dialer{Control: p.Control} }
 
 // NewProber uses the given IPv4 and IPv6 services.
 func NewProber(services4, services6 []string, userAgent string) *Prober {
@@ -272,9 +282,12 @@ func (p *Prober) lookups(network, host string) []lookup {
 	with := func(r *net.Resolver) lookup {
 		return func(ctx context.Context) ([]netip.Addr, error) { return r.LookupNetIP(ctx, network, host) }
 	}
-	out := []lookup{
-		with(net.DefaultResolver),           // Windows itself: knows what the VPN set up
-		with(&net.Resolver{PreferGo: true}), // queries sent by this process, permitted while blocked
+	var out []lookup
+	if p.Control == nil {
+		out = []lookup{
+			with(net.DefaultResolver),           // Windows itself: knows what the VPN set up
+			with(&net.Resolver{PreferGo: true}), // queries sent by this process, permitted while blocked
+		}
 	}
 	if p.Servers == nil {
 		return out
@@ -284,10 +297,13 @@ func (p *Prober) lookups(network, host string) []lookup {
 			break
 		}
 		addr := net.JoinHostPort(server.String(), "53")
-		out = append(out, with(&net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, network, addr)
-		}}), func(ctx context.Context) ([]netip.Addr, error) { return askDNS(ctx, addr, network, host) })
+		if p.Control == nil {
+			out = append(out, with(&net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, addr)
+			}}))
+		}
+		out = append(out, func(ctx context.Context) ([]netip.Addr, error) { return askDNS(ctx, p.Dialer(), addr, network, host) })
 	}
 	return out
 }
@@ -359,7 +375,7 @@ func (p *Prober) resolve(ctx context.Context, key, network, host string) ([]neti
 		var fallback []lookup
 		for _, server := range publicDNS {
 			fallback = append(fallback, func(ctx context.Context) ([]netip.Addr, error) {
-				return askDNS(ctx, server, network, host)
+				return askDNS(ctx, p.Dialer(), server, network, host)
 			})
 		}
 		ips, err = first(ctx, host, fallback)
@@ -383,7 +399,7 @@ func (p *Prober) DialTCP(ctx context.Context, family, addr string) (net.Conn, er
 	if err != nil {
 		return nil, err
 	}
-	var d net.Dialer
+	d := p.Dialer()
 	var last error
 	for i, ip := range ips {
 		if i == 2 {
@@ -423,6 +439,8 @@ func (p *Prober) query(ctx context.Context, c policy.Channel, service string) (R
 			return Result{}, errors.New("no system proxy")
 		}
 		tr.Proxy = http.ProxyURL(u)
+		d := p.Dialer()
+		tr.DialContext = d.DialContext
 	} else {
 		family := "4"
 		if c == policy.IPv6 {

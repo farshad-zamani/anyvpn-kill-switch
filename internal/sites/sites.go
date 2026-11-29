@@ -19,6 +19,19 @@ const Sink = "127.53.10.1"
 // Nowhere is used while the program is not running: connections fail at once.
 const Nowhere = "0.0.0.0"
 
+// Style is how a system's hosts file is written.
+type Style struct {
+	EOL string // line end
+	V6  string // where the names point for IPv6
+}
+
+// The styles. On Linux and macOS "::" and 0.0.0.0 lead to this computer, so IPv6
+// points into the range reserved for discarding traffic.
+var (
+	WindowsHosts = Style{"\r\n", "::"}
+	UnixHosts    = Style{"\n", "100::"}
+)
+
 // Where another program (a web server, say) holds the web ports on every address,
 // nothing can listen on Sink. Each site then gets an address of its own, so that
 // a connection to it still tells which site was asked for.
@@ -98,7 +111,7 @@ func WithoutBlock(content string) string {
 			// the user's own entries
 			f := strings.Fields(t)
 			if len(f) == 2 {
-				if a, err := netip.ParseAddr(f[0]); err == nil && (ours(a) || f[0] == Nowhere || f[0] == "::") {
+				if a, err := netip.ParseAddr(f[0]); err == nil && (ours(a) || f[0] == Nowhere || f[0] == WindowsHosts.V6 || f[0] == UnixHosts.V6) {
 					continue
 				}
 			}
@@ -109,9 +122,14 @@ func WithoutBlock(content string) string {
 	return strings.Join(out, "")
 }
 
-// WithBlock is the hosts file with the i-th domain pointing to ip4(i) (and
+// WithBlock is the Windows hosts file with the i-th domain pointing to ip4(i) (and
 // nowhere for IPv6). The lines come first, so that no other entry wins over them.
 func WithBlock(content string, domains []string, ip4 func(i int) string) string {
+	return WindowsHosts.With(content, domains, ip4)
+}
+
+// With is WithBlock for a hosts file of this style.
+func (st Style) With(content string, domains []string, ip4 func(i int) string) string {
 	rest := WithoutBlock(content)
 	if len(domains) == 0 {
 		return rest
@@ -121,14 +139,14 @@ func WithBlock(content string, domains []string, ip4 func(i int) string) string 
 		bom, rest = "\ufeff", rest[len("\ufeff"):]
 	}
 	var b strings.Builder
-	b.WriteString(bom + begin + "\r\n")
+	b.WriteString(bom + begin + st.EOL)
 	for i, d := range domains {
 		ip := ip4(i)
 		for _, n := range Names(d) {
-			fmt.Fprintf(&b, "%s %s\r\n:: %s\r\n", ip, n, n)
+			fmt.Fprintf(&b, "%s %s%s%s %s%s", ip, n, st.EOL, st.V6, n, st.EOL)
 		}
 	}
-	b.WriteString(end + "\r\n")
+	b.WriteString(end + st.EOL)
 	b.WriteString(rest)
 	return b.String()
 }
@@ -163,4 +181,31 @@ func WithoutBypass(list string, entries []string) string {
 		}
 	}
 	return strings.Join(out, ";")
+}
+
+// pinMark ends every line that holds the address of a VPN server.
+const pinMark = "# anyvpn-vpn-server"
+
+// WithPins is the hosts file with the addresses of VPN servers that are given by
+// name, so that the VPN can find them while name lookups are closed. Without any
+// it takes the earlier lines out.
+func (st Style) WithPins(content string, pins map[string][]netip.Addr) string {
+	var rest []string
+	for _, line := range strings.SplitAfter(content, "\n") {
+		if !strings.HasSuffix(strings.TrimSpace(line), pinMark) {
+			rest = append(rest, line)
+		}
+	}
+	var names []string
+	for n := range pins {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	var b strings.Builder
+	for _, n := range names {
+		for _, a := range pins[n] {
+			fmt.Fprintf(&b, "%s %s %s%s", a, n, pinMark, st.EOL)
+		}
+	}
+	return b.String() + strings.Join(rest, "")
 }

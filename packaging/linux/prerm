@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
+	if [ -d /run/systemd/system ]; then
+		systemctl disable --now anyvpn.service >/dev/null 2>&1 || true
+	fi
+	# nothing of the program may keep blocking after it is gone
+	anyvpn cleanup || true
+fi

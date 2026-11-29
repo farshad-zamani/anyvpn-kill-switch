@@ -4,4 +4,6 @@ package main
 
 import "fmt"
 
-func main() { fmt.Println("AnyVPN Kill Switch runs on Windows only.") }
+func main() {
+	fmt.Println("This is the Windows program. For Linux and macOS build ./cmd/anyvpn-unix.")
+}

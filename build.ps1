@@ -1,14 +1,15 @@
-# Builds AnyVPNKillSwitch.exe on Windows.
+# Builds AnyVPNKillSwitch.exe on Windows. (Linux and macOS: packaging/.)
 # Needs Go 1.24+ and a MinGW-w64 gcc with windres on PATH (for example w64devkit).
 # With -Installer also AnyVPNKillSwitch-Setup.exe, which needs Inno Setup 6.3+.
 param(
-    [string]$Version = "1.2.1",
+    [string]$Version = "",  # default: the file VERSION
     [string]$Out = "AnyVPNKillSwitch.exe",
     [switch]$Installer,
     [switch]$SkipTests
 )
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
+if (-not $Version) { $Version = (Get-Content VERSION -Raw).Trim() }
 
 function Invoke-Checked([scriptblock]$Command) {
     & $Command

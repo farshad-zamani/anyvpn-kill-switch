@@ -1,0 +1,13 @@
+#!/bin/sh
+# The program's own group: its packets pass the closed kill switch.
+/usr/sbin/dseditgroup -q -o read _anyvpn >/dev/null 2>&1 || /usr/sbin/dseditgroup -q -o create _anyvpn
+plist=/Library/LaunchDaemons/com.cloudtart.anyvpn.plist
+/usr/sbin/chown root:wheel "$plist" /usr/local/bin/anyvpn
+/bin/launchctl enable system/com.cloudtart.anyvpn
+# the old one may still be ending
+for try in 1 2 3 4 5; do
+	/bin/launchctl bootstrap system "$plist" && exit 0
+	/bin/sleep 1
+done
+echo "The service could not be started; restart the computer." >&2
+exit 1

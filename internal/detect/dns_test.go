@@ -51,7 +51,7 @@ func TestAskDNS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for network, want := range map[string]netip.Addr{"ip4": v4, "ip6": v6} {
-		got, err := askDNS(ctx, server, network, "www.google.com")
+		got, err := askDNS(ctx, net.Dialer{}, server, network, "www.google.com")
 		if err != nil || !slices.Equal(got, []netip.Addr{want}) {
 			t.Fatal(network, got, err)
 		}

@@ -102,3 +102,20 @@ func TestProtectedSites(t *testing.T) {
 		t.Fatal("browser_dns ignored")
 	}
 }
+
+func TestUnixSettings(t *testing.T) {
+	// the Windows file must not change when these are not used
+	if s := Default().Render(); strings.Contains(s, "vpn_server") || strings.Contains(s, "autostart =") || strings.Contains(s, "ui_port") {
+		t.Fatal(s)
+	}
+	c, warns := Parse("vpn_server = 203.0.113.5:51820\nvpn_server = [2001:db8::1]:1194\nvpn_server = de1.vpn.example.com:443\n" +
+		"vpn_server = www.vpn.example.net\nautostart = true\nui_port = 5000\nvpn_server = nonsense\n")
+	want := []string{"203.0.113.5", "2001:db8::1", "de1.vpn.example.com", "www.vpn.example.net"}
+	if !slices.Equal(c.VPNServers, want) || !c.Autostart || c.UIPort != 5000 || len(warns) != 1 {
+		t.Fatal(c.VPNServers, c.Autostart, c.UIPort, warns)
+	}
+	again, warns := Parse(c.Render())
+	if len(warns) != 0 || !slices.Equal(again.VPNServers, want) || !again.Autostart || again.UIPort != 5000 {
+		t.Fatal(warns, again.VPNServers)
+	}
+}

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AnyVPN Kill Switch
+GenericName=VPN Kill Switch
+Comment=Internet only from the addresses you accepted
+Exec=anyvpn ui
+Icon=anyvpn
+Terminal=false
+Categories=Network;Security;System;
+Keywords=vpn;kill switch;firewall;privacy;ip leak;

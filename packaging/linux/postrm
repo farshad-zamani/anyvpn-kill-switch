@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+	systemctl daemon-reload || true
+fi
+if [ "$1" = purge ]; then
+	rm -rf /etc/anyvpn /var/lib/anyvpn /run/anyvpn
+	rm -f /var/log/anyvpn.log /var/log/anyvpn.log.old
+fi
