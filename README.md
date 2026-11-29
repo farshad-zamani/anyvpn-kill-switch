@@ -1,77 +1,114 @@
-<img src="docs/icon.png" width="72" align="right" alt="">
+<p align="center">
+  <img src="docs/icon.png" width="96" alt="AnyVPN Kill Switch icon: a shield with a power switch between Internet signal waves">
+</p>
 
-# AnyVPN Kill Switch
+<h1 align="center">AnyVPN Kill Switch: free VPN kill switch for Windows 10 and 11</h1>
 
-**A free Windows kill switch for any VPN or proxy.** It keeps your PC online only
-while your public IP address, network or country is one you accepted, and blocks
-the Internet the moment that changes. IP leak protection for Windows 10 and 11,
-with blocking by country.
+<p align="center">
+  <a href="https://github.com/farshad-zamani/anyvpn-kill-switch/releases/latest"><img src="https://img.shields.io/github/v/release/farshad-zamani/anyvpn-kill-switch?label=latest%20version" alt="Latest version"></a>
+  <a href="https://github.com/farshad-zamani/anyvpn-kill-switch/releases"><img src="https://img.shields.io/github/downloads/farshad-zamani/anyvpn-kill-switch/total?label=downloads" alt="Total downloads"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20(64--bit)-0078D4" alt="Windows 10 and 11, 64-bit">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
+</p>
 
-**[Download the latest version](https://github.com/farshad-zamani/anyvpn-kill-switch/releases/latest)**
- · [All releases](../../releases)
+**AnyVPN Kill Switch blocks your Internet the moment your VPN drops or your IP
+address changes**, and opens it again when your accepted address is back. It
+works with **any VPN or proxy**, wherever it runs, and can also keep chosen
+**apps and websites offline unless you are protected**. IP leak protection with
+blocking by country, free and open source.
+
+<p align="center">
+  <a href="https://github.com/farshad-zamani/anyvpn-kill-switch/releases/latest/download/AnyVPNKillSwitch-Setup.exe"><b>⬇ Download the setup program for Windows</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/farshad-zamani/anyvpn-kill-switch/releases/latest/download/AnyVPNKillSwitch.exe">Portable version</a>
+  &nbsp;·&nbsp;
+  <a href="../../releases">All releases</a>
+</p>
+
+![AnyVPN Kill Switch on Windows 11: protected state with country rules, accepted IP addresses, protected programs and protected websites](docs/anyvpn-vpn-kill-switch-windows.png)
 
 Made by [CloudTart](https://cloudtart.com).
 
-![AnyVPN Kill Switch window: protection status, countries, accepted addresses and protected programs](docs/screenshot.png)
-
-## Why
+## Why you need a kill switch that watches your IP address
 
 Many VPN and proxy clients have no kill switch, and none of them can help when
-the VPN runs somewhere else, for example on a phone or router that shares its
-Internet with the PC: Windows sees no change at all when it drops. AnyVPN Kill
-Switch watches the address the Internet sees you with, so it works with **any
-VPN**, wherever it runs.
+the VPN runs somewhere else, for example on a router or phone that shares its
+Internet with the PC: Windows sees no change at all when that VPN drops, and
+your real IP address is exposed. AnyVPN Kill Switch watches the address the
+Internet sees you with, so it protects you with **any VPN**, wherever it runs.
+
+You accept an address once. While your public address matches, the status is
+**Protected** and the Internet is open. The moment it does not, the Internet is
+blocked.
 
 ## Features
 
-- **VPN kill switch for any client.** Blocking is done by the Windows Filtering
-  Platform, in the kernel.
-- **Reconnects by itself** when the address you accepted is back.
-- **Block Internet by country**, and **always allow** other countries.
-- **Programs and sites that work only while protected.** Choose programs that
-  never get Internet, and domains that open in no browser, unless protection is
-  on, even when this app is closed.
-- **Starts with Windows** and protects from the beginning.
-- **Handles rotating VPN addresses.** Accept only the exact address, any address
-  in the same country, or the same country *and* network provider.
-- **Accepted address list** with country and provider. Build a range from the
-  rows you select; nothing to type.
-- **Fast detection** of changes your PC cannot see (tripwire connections, UDP
-  check), not only periodic IP checks.
+- **Internet kill switch for any VPN or proxy.** OpenVPN, WireGuard, proxy
+  clients, a VPN on the router or a shared phone connection. Blocking is done in
+  the Windows kernel by the Windows Filtering Platform.
+- **[Reconnects automatically](#reconnecting-by-itself)** when the accepted IP
+  address returns, with no click needed.
+- **Block the Internet by country**, or **always allow** the countries you trust.
+- **Accepted IP address list** with country and provider. **Create an IP range
+  from the rows you select**; nothing to type.
+- **[Block apps unless protected](#programs-online-only-while-protected).** The
+  programs you choose never get Internet without protection.
+- **[Block websites unless protected](#websites-open-only-while-protected).**
+  One domain covers all of its subdomains, in every browser.
+- **[Start with Windows](#start-with-windows)** and protect from the beginning.
+- **Rotating VPN addresses.** Accept only the exact address, any address in the
+  same country, or the same country *and* network provider.
+- **Fast leak detection**, also of changes your PC cannot see (tripwire
+  connections and a UDP check), not only periodic IP checks.
 - **Fails closed.** If the program crashes or is killed, the Internet stays
   blocked.
 - **Setup program** that also updates, and signed one-click updates.
-- No account, no telemetry.
+- No account, no ads, no telemetry.
+
+![AnyVPN Kill Switch blocking the Internet after the VPN IP address changed](docs/internet-blocked-when-vpn-disconnects.png)
+
+### Tray icon
+
+The icon in the tray, the title bar and the task bar shows the state at a glance.
+
+![Tray icon states: green protected, red blocked, yellow checking, grey off](docs/tray-icon-states.png)
+
+## What's new in 1.2.0
+
+- **Setup program**: install and update by running the new setup; settings stay.
+- **Websites** that open only while protected, with all their subdomains.
+- **Programs** that get Internet only while protected.
+- **Always allowed countries.**
+- **Start with Windows** option in the window and the tray.
+- **IP ranges from selected rows.**
+- **Reconnects by itself** also when the VPN returns with a new IPv6 address.
+- **Turn protection off** and keep the program in the tray (grey icon).
+- **New icon** that changes colour with the state.
 
 ## Install
 
-1. Download `AnyVPNKillSwitch-Setup.exe` from the
-   [latest release](https://github.com/farshad-zamani/anyvpn-kill-switch/releases/latest)
-   (version 1.2.0 and later) and run it. To update later, run the newer setup
-   program: settings are kept.
+1. Download [`AnyVPNKillSwitch-Setup.exe`](https://github.com/farshad-zamani/anyvpn-kill-switch/releases/latest/download/AnyVPNKillSwitch-Setup.exe)
+   and run it. To update later, run the newer setup program: settings are kept.
 2. Connect your VPN.
 3. Open **AnyVPN Kill Switch**. Your current address is locked: **Protected**.
 4. VPN program running on this PC? Press **VPN program** and choose it, so it can
    reconnect while the Internet is blocked.
-5. Optional: add countries, protected programs and sites, and turn on **Start
+5. Optional: add countries, protected programs and websites, and turn on **Start
    with Windows**.
 
-A portable `AnyVPNKillSwitch.exe` is also attached to every release; put it in
-its own folder, preferably under `C:\Program Files`. When the setup program finds
-a running portable copy, it brings its settings along.
+A portable [`AnyVPNKillSwitch.exe`](https://github.com/farshad-zamani/anyvpn-kill-switch/releases/latest/download/AnyVPNKillSwitch.exe)
+is also attached to every release; put it in its own folder, preferably under
+`C:\Program Files`. When the setup program finds a running portable copy, it
+brings its settings along.
 
 Closing the window does not stop protection; the program stays in the system tray.
 
 To check that blocking works on your system, open the text panel (tray menu) and
 type `test`. The result should be `PASSED`.
 
-The files are not code signed, so SmartScreen or an antivirus may warn about
-them. If you run another firewall or security suite, allow `AnyVPNKillSwitch.exe`
-to connect, or its checks will fail.
-
-The icon in the tray, the title bar and the task bar shows the state:
-**green** protected, **red** blocked, **grey** not protecting, **yellow** paused
-while checking.
+The files are not code signed, so Windows SmartScreen or an antivirus may warn
+about them. If you run another firewall or security suite, allow
+`AnyVPNKillSwitch.exe` to connect, or its checks will fail.
 
 ## The window
 
@@ -87,11 +124,11 @@ while checking.
 | Always allow these countries | Addresses there need no approval |
 | Accepted addresses | Always allow, never allow or remove addresses; make a range |
 | Programs only while protected | Programs that get no Internet without protection |
-| Sites only while protected | Domains that do not open without protection |
+| Sites only while protected | Websites that do not open without protection |
 | Start with Windows | Protect from the moment you sign in |
 
-**A range without typing:** select one or more rows (Ctrl or Shift for several),
-choose how wide it should be, and press **Always allow this range**.
+**An IP range without typing:** select one or more rows (Ctrl or Shift for
+several), choose how wide it should be, and press **Always allow this range**.
 
 ## Reconnecting by itself
 
@@ -118,12 +155,13 @@ Windows starts such tasks shortly after sign-in, not before it.
 ## Programs online only while protected
 
 Add programs under **Programs only while protected** (from the running programs
-or by choosing `.exe` files). A listed program has Internet only while protection is
-on and shows **Protected**. In every other case it is blocked, and the app tells
-you why when it sees the program running:
+or by choosing `.exe` files), for example a trading app, a messenger or a torrent
+client that must never see your real IP address. A listed program has Internet
+only while protection is on and shows **Protected**. In every other case it is
+blocked, and the app tells you why when it sees the program running:
 
 - protection is off (grey), paused or blocked;
-- the program is closed, was ended or crashed;
+- the kill switch is closed, was ended or crashed;
 - Windows was restarted.
 
 The blocks are *persistent* Windows firewall filters: they stay until you remove
@@ -135,32 +173,37 @@ also be in the **VPN program** list.
 What this does not cover: name lookups are made by Windows itself, and helper
 programs or services of a program have their own files, so add them too.
 
-## Sites open only while protected
+## Websites open only while protected
 
-Add a domain under **Sites only while protected** (a pasted address such as
-`https://www.example.com/page` works too). The domain and its subdomains open
-only while protection is on and shows **Protected**. Otherwise, also while the
-program is closed, they do not open, and the app tells you why when something on
-this PC asks for one.
+Add a domain under **Sites only while protected**; a pasted address such as
+`https://www.example.com/page` works too. **One entry is enough for the whole
+site: the domain and every subdomain** (`www.example.com`, `app.example.com`,
+`anything.example.com`) open only while protection is on and shows
+**Protected**. Otherwise, also while the program is closed, they do not open, and
+the app tells you why when something on this PC asks for one.
 
-How: while blocked, the program
+How it works, without a browser extension:
 
-- points the domain and its usual names (`www`, `app`, `api`, `login` and so on)
-  to this computer in the Windows hosts file, which browsers read even when they
-  use their own encrypted DNS;
-- adds a Windows name resolution rule for every other subdomain;
-- adds the domain to the exceptions of the Windows system proxy, so that a proxy
-  cannot fetch it.
+- the domain and its usual names point to this computer in the Windows hosts
+  file;
+- a Windows name resolution rule covers every other subdomain;
+- while sites are listed, browser policies keep **Chrome, Edge, Brave, Chromium
+  and Firefox** on the Windows DNS, so that a browser's own encrypted DNS
+  (DNS-over-HTTPS) cannot get around the block. These browsers may then say they
+  are managed. Restart a browser once after adding the first site.
+  `browser_dns = false` turns this off;
+- the domain is added to the exceptions of the Windows system proxy, so that a
+  proxy cannot fetch it.
 
-Everything is undone while protected, by removing the site from the list, by
-uninstalling, and by `AnyVPNKillSwitch unlock`.
+Everything is undone while protected (except the browser policies, which stay
+while sites are listed), by removing the site from the list, by uninstalling, and
+by `AnyVPNKillSwitch unlock`.
 
 Good to know:
 
-- A browser with its own encrypted DNS provider may still resolve an unusual
-  subdomain. Add that subdomain as a site of its own.
-- A browser extension or program with its own proxy settings resolves names at
-  the proxy and is not covered.
+- A browser extension or program with its own VPN or proxy resolves names at the
+  other end and is not covered. Tor Browser is not covered.
+- In other browsers, leave their own secure DNS turned off.
 - A page that is already open may keep its connection until you close it.
 - If a web server on this PC (IIS, Apache) uses ports 80 and 443, a blocked site
   shows that server's page or a certificate warning. It still does not open.
@@ -208,7 +251,7 @@ The tray menu opens a text panel with the same functions and more:
 | `lookup <ip>` | Country and provider of an address |
 | `allow pick \| list \| add <path> \| remove <n>` | Programs that stay online while blocked |
 | `guard pick \| list \| add <path> \| remove <n>` | Programs online only while protected |
-| `site list \| add <domain> \| remove <domain or n>` | Sites open only while protected |
+| `site list \| add <domain> \| remove <domain or n>` | Websites open only while protected |
 | `adapter auto\|always\|off` | Lock traffic to the current network adapter |
 | `autostart on\|off` | Start with Windows |
 | `update [install]`, `restart` | Check for and install a new version |
@@ -220,14 +263,15 @@ From an Administrator terminal:
 ## If the Internet stays blocked
 
 ```
-AnyVPNKillSwitch unlock
+"C:\Program Files\AnyVPN Kill Switch\AnyVPNKillSwitch.exe" unlock
 ```
 
-It removes every filter of the program, also those of protected programs, and
-the blocks of protected sites. The kill switch filters are also cleared by
-restarting Windows (use *Restart*, not *Shut down*); the others are not.
+Run it in an Administrator terminal. It removes every filter of the program,
+also those of protected programs, and the blocks of protected websites. The kill
+switch filters are also cleared by restarting Windows (use *Restart*, not *Shut
+down*); the others are not.
 
-## Updates
+## Updates and uninstall
 
 While protected, the program asks GitHub twice a day whether a newer version was
 released and tells you in the tray and the window. **Update** downloads it and
@@ -236,8 +280,8 @@ installing, protection restarts with the Internet closed until your accepted
 address is verified again. Turn the check off with `update_check = false`.
 
 Running a newer setup program does the same: it stops the running copy with the
-Internet closed and starts the new one. Uninstalling removes every filter and the
-startup task.
+Internet closed and starts the new one. Uninstalling (Settings → Apps) removes
+every filter, website block, browser policy and the startup task.
 
 ## Settings
 
@@ -264,7 +308,8 @@ protection off and on again.
 | `update_check` | `true` | Look for new versions |
 | `allow` | none | VPN programs: online even while blocked |
 | `guard` | none | Programs online only while protected |
-| `site` | none | Domains open only while protected |
+| `site` | none | Domains (with subdomains) open only while protected |
+| `browser_dns` | `true` | Keep browsers on Windows DNS while sites are listed |
 
 Blocked countries and blocked ranges always win over everything else. When any
 are configured, the Internet is kept closed at start until the address is known.
@@ -305,9 +350,43 @@ On a metered connection, `tripwire_beat = 3000`, `interval = 5` and
   blocks with a changed `udp` address while the TCP address stayed the same,
   accept the same country and provider, or set `udp_check = false`.
 - Between Windows startup and the moment the program starts after sign-in, the
-  Internet is not watched. Protected programs and sites stay blocked during that
-  time.
+  Internet is not watched. Protected programs and websites stay blocked during
+  that time.
 - Country and provider data is approximate, like all IP location data.
+
+## Frequently asked questions
+
+### How do I block the Internet when my VPN disconnects on Windows 10 or 11?
+
+Install AnyVPN Kill Switch, connect your VPN and open the program. It locks the
+current address. When the VPN drops, the address changes and the Internet is
+blocked until the accepted address is back.
+
+### Does it work with any VPN?
+
+Yes. It watches your public IP address, not a particular VPN program, so it works
+with VPN apps, proxy clients, a VPN on your router and a shared phone connection.
+See [Limits](#limits) for kernel-mode tunnels.
+
+### Can I stop one app from using the Internet unless the VPN is connected?
+
+Yes: add it under **Programs only while protected**. It is offline unless the
+address you accepted (your VPN) is in use and verified.
+
+### Can I block websites unless the VPN is on?
+
+Yes: add the domain under **Sites only while protected**. One entry covers all
+subdomains, in Chrome, Edge, Brave and Firefox.
+
+### Will it reconnect by itself?
+
+Yes. When your accepted IP address, or an address in an always allowed country or
+range, is back, the Internet opens without a click.
+
+### Is it free? Does it collect data?
+
+It is free and open source (MIT). It has no account, no ads and no telemetry; see
+[Privacy](#privacy).
 
 ## Privacy
 
@@ -343,12 +422,12 @@ go run ./tools/icongen      # redraw the icons
 | `internal/engine` | The state machine that opens and closes the gate |
 | `internal/detect` | Address checks, STUN, tripwire |
 | `internal/policy`, `internal/config`, `internal/history` | Which addresses are accepted |
-| `internal/guard`, `internal/sites`, `internal/autostart` | Protected programs and sites, start with Windows |
+| `internal/guard`, `internal/sites`, `internal/autostart` | Protected programs and websites, start with Windows |
 | `internal/update`, `tools/release`, `release.ps1` | Signed releases and updates |
 | `internal/geo`, `tools/geogen` | Offline location data |
 | `tools/icongen` | Draws the icons |
 
-Publishing a version (maintainer): `.\release.ps1 -Version 1.2.0 -Notes "..."`.
+Publishing a version (maintainer): `.\release.ps1 -Version x.y.z -Notes "..."`.
 Installed copies only accept releases signed with the maintainer's key. If you
 fork the project, make your own key with `go run ./tools/release keygen -key <file>`
 and change `internal/update/key.go` and the repository name in
