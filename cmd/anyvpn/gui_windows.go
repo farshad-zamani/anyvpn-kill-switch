@@ -594,9 +594,14 @@ func (w *window) addSite(text string, state uiState) {
 		w.tell(err.Error())
 		return
 	}
-	if !w.ask("Let " + domain + " and its subdomains open only while protected?\n\n" +
+	question := "Let " + domain + " and all of its subdomains open only while protected?\n\n" +
 		"In every browser and program on this PC it stays blocked unless protection is on and shows Protected, " +
-		"also while this app is closed.") {
+		"also while this app is closed."
+	if len(state.Sites) == 0 {
+		question += "\n\nSo that every subdomain is covered, Chrome, Edge, Brave and Firefox are set to use Windows' DNS " +
+			"(their own secure DNS is turned off and they may say they are managed). Restart your browser once."
+	}
+	if !w.ask(question) {
 		return
 	}
 	if _, ok := w.command("site-add", domain); ok && len(state.Guard)+len(state.Sites) == 0 {

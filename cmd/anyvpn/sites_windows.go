@@ -11,7 +11,9 @@ import "C"
 //   - their names point to this computer in the hosts file,
 //   - a Windows name resolution rule covers every subdomain,
 //   - they are excepted from the system proxy, so that a proxy cannot fetch them.
-// All of it stays when the program is closed.
+// All of it stays when the program is closed. As long as sites are listed,
+// browser policies also keep browsers on the Windows name resolution, because a
+// browser with its own encrypted DNS would not see the rule for subdomains.
 
 import (
 	"context"
@@ -44,13 +46,62 @@ const (
 // siteState records what was changed in Windows, so that any copy of the program
 // can undo it later. It lives in the machine registry.
 type siteState struct {
-	Hosts   bool     `json:"hosts,omitempty"`   // our lines are in the hosts file
-	Rules   []string `json:"rules,omitempty"`   // domains the name resolution rule may cover
-	RulesOK bool     `json:"rulesOk,omitempty"` // and writing it succeeded
-	Bypass  []string `json:"bypass,omitempty"`  // proxy exceptions added by us
+	Hosts    bool     `json:"hosts,omitempty"`    // our lines are in the hosts file
+	Rules    []string `json:"rules,omitempty"`    // domains the name resolution rule may cover
+	RulesOK  bool     `json:"rulesOk,omitempty"`  // and writing it succeeded
+	Bypass   []string `json:"bypass,omitempty"`   // proxy exceptions added by us
+	Browsers []string `json:"browsers,omitempty"` // browser policy values added by us
 }
 
+// clean reports that nothing is blocked. The browser policies are separate: they
+// stay while sites are listed, also while the sites are open.
 func (s siteState) clean() bool { return !s.Hosts && len(s.Rules) == 0 && len(s.Bypass) == 0 }
+
+// winRegistry is the machine registry, for the browser policies.
+type winRegistry struct{}
+
+func (winRegistry) Read(key, name string) (string, bool) {
+	var found C.int
+	value := cText(1024, func(p *C.char, n C.int) { found = C.sys_policy_get(wstr(key), wstr(name), p, n) })
+	return value, found != 0
+}
+
+func (winRegistry) Write(s sites.Setting) error {
+	if C.sys_policy_set(wstr(s.Key), wstr(s.Name), wstr(s.Text), C.uint32_t(s.Number)) == 0 {
+		return fmt.Errorf("the %s policy could not be written", s.Browser)
+	}
+	return nil
+}
+
+func (winRegistry) Delete(key, name string) error {
+	if C.sys_policy_delete(wstr(key), wstr(name)) == 0 {
+		return fmt.Errorf("a browser policy could not be removed: %s\\%s", key, name)
+	}
+	return nil
+}
+
+// browserPolicies keeps browsers on the Windows name resolution (listed true) or
+// takes back what was set for that.
+func browserPolicies(listed bool) error {
+	s := loadSiteState()
+	if listed {
+		conflicts, err := sites.Enforce(winRegistry{}, s.Browsers, func(id string) {
+			s.Browsers = append(s.Browsers, id)
+			saveSiteState(s) // recorded first, so that it can always be undone
+		})
+		if err == nil && len(conflicts) > 0 {
+			err = fmt.Errorf("%s has its own DNS policy: add subdomains separately for it", strings.Join(conflicts, ", "))
+		}
+		return err
+	}
+	if len(s.Browsers) == 0 {
+		return nil
+	}
+	left, err := sites.Release(winRegistry{}, s.Browsers)
+	s.Browsers = left
+	saveSiteState(s)
+	return err
+}
 
 func stateText() string {
 	return cText(32*1024, func(p *C.char, n C.int) { C.sys_state_get(wstr(stateValue), p, n) })
@@ -66,7 +117,7 @@ func loadSiteState() siteState {
 
 func saveSiteState(s siteState) {
 	text := ""
-	if !s.clean() {
+	if !s.clean() || len(s.Browsers) > 0 {
 		b, _ := json.Marshal(s)
 		text = string(b)
 	}
@@ -193,22 +244,29 @@ type siteBlocker struct {
 // apply blocks the domains (pointing them as mode says) or, with block false,
 // opens them.
 // quick leaves out the slow name resolution rule: used while Windows shuts down.
-func (b *siteBlocker) apply(block bool, domains []string, mode int, quick bool) {
+// browsers asks for the policies that make the block cover every subdomain.
+func (b *siteBlocker) apply(block bool, domains []string, mode int, quick, browsers bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if len(domains) == 0 {
 		block = false
 	}
-	key := fmt.Sprint(block, domains, mode)
+	key := fmt.Sprint(block, domains, mode, browsers)
 	if key == b.applied && !quick && time.Since(b.checked) < verifyEvery {
 		return
 	}
 	changed := key != b.applied
-	var err error
+	var err, policy error
+	if !quick {
+		policy = browserPolicies(browsers && len(domains) > 0)
+	}
 	if block {
 		err = b.block(domains, mode, quick)
 	} else {
 		err = b.open(quick)
+	}
+	if err == nil {
+		err = policy
 	}
 	b.applied, b.checked = key, time.Now()
 	text := ""
@@ -330,6 +388,9 @@ func (b *siteBlocker) lastProblem() string {
 // removeSites takes out every change made for protected sites.
 func removeSites() error {
 	b := &siteBlocker{log: func(string, ...any) {}}
+	if err := browserPolicies(false); err != nil {
+		return err
+	}
 	if err := b.open(false); err != nil {
 		return err
 	}
@@ -442,7 +503,7 @@ func (d *daemon) siteLoop() {
 		if len(domains) > 0 {
 			d.listen()
 		}
-		d.sites.blocker.apply(block, domains, d.sites.mode, false)
+		d.sites.blocker.apply(block, domains, d.sites.mode, false, d.snap.Load().BrowserDNS)
 	}
 }
 
@@ -450,7 +511,7 @@ func (d *daemon) siteLoop() {
 func (d *daemon) closeSites(quick bool) {
 	if domains := d.snap.Load().Sites; len(domains) > 0 {
 		d.sites.blocker.log = d.logf
-		d.sites.blocker.apply(true, domains, toNowhere, quick)
+		d.sites.blocker.apply(true, domains, toNowhere, quick, d.snap.Load().BrowserDNS)
 	}
 }
 

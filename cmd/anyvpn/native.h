@@ -51,6 +51,9 @@ void     sys_state_get(const wchar_t *name, char *out, int cap);
 void     sys_state_set(const wchar_t *name, const wchar_t *value);
 void     sys_proxy_override_get(char *out, int cap, int *configured);
 int      sys_proxy_override_set(const wchar_t *value);
+int      sys_policy_get(const wchar_t *key, const wchar_t *name, char *out, int cap);
+int      sys_policy_set(const wchar_t *key, const wchar_t *name, const wchar_t *text, uint32_t number);
+int      sys_policy_delete(const wchar_t *key, const wchar_t *name);
 void     sys_set_installed_version(const wchar_t *key, const wchar_t *dir, const wchar_t *version);
 
 /* tray_windows.c */

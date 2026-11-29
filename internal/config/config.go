@@ -50,6 +50,7 @@ type Config struct {
 	AllowCountry  []string
 	Guard         []string // programs that get Internet only while protected
 	Sites         []string // domains that open only while protected
+	BrowserDNS    bool     // keep browsers on Windows DNS while sites are listed
 	Services4     []string
 	Services6     []string
 	Sentinels     []string
@@ -70,6 +71,7 @@ func Default() Config {
 		Popup:         true,
 		UpdateCheck:   true,
 		AutoResume:    true,
+		BrowserDNS:    true,
 		Follow:        policy.FollowIP,
 		IPv4Prefix:    32,
 		Services4: []string{
@@ -249,11 +251,14 @@ func (c Config) Render() string {
 		w("guard = %s", g)
 	}
 	w("")
-	w("# Sites (with their subdomains) that open only while protection is on and shows Protected.")
+	w("# Sites (with all their subdomains) that open only while protection is on and shows Protected.")
 	w("# Example: site = example.com")
 	for _, s := range c.Sites {
 		w("site = %s", s)
 	}
+	w("# While sites are listed, browser policies turn off the browsers' own DNS, so that every")
+	w("# subdomain is blocked (Chrome, Edge, Brave, Firefox; they may say they are managed).")
+	w("browser_dns = %v", c.BrowserDNS)
 	return b.String()
 }
 
@@ -356,6 +361,8 @@ func Parse(text string) (Config, []string) {
 			boolean(&c.UpdateCheck)
 		case "auto_resume":
 			boolean(&c.AutoResume)
+		case "browser_dns":
+			boolean(&c.BrowserDNS)
 		case "ipv4_prefix":
 			num(16, 32, func(n int) { c.IPv4Prefix = n })
 		case "block_country":

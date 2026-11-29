@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <sddl.h>
+#include <stdio.h>
 #include <tlhelp32.h>
 #include <wininet.h>
 #include <string.h>
@@ -293,4 +294,48 @@ int sys_proxy_override_set(const wchar_t *value) {
     InternetSetOptionW(NULL, INTERNET_OPTION_SETTINGS_CHANGED, NULL, 0);
     InternetSetOptionW(NULL, INTERNET_OPTION_REFRESH, NULL, 0);
     return e == ERROR_SUCCESS;
+}
+
+/* Browser policies in the machine registry. A value is read as text, numbers in
+   decimal. Returns 0 if it is not there. */
+int sys_policy_get(const wchar_t *key, const wchar_t *name, char *out, int cap) {
+    static wchar_t value[1024];
+    DWORD type = 0, n = sizeof value - sizeof(wchar_t);
+    HKEY k;
+    out[0] = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &k) != ERROR_SUCCESS) return 0;
+    memset(value, 0, sizeof value);
+    LONG e = RegQueryValueExW(k, name, NULL, &type, (BYTE *)value, &n);
+    RegCloseKey(k);
+    if (e != ERROR_SUCCESS) return e == ERROR_FILE_NOT_FOUND ? 0 : 1; /* unreadable: there, and not ours */
+    if (type == REG_DWORD) snprintf(out, cap, "%lu", (unsigned long)*(DWORD *)value);
+    else if (type != REG_SZ || WideCharToMultiByte(CP_UTF8, 0, value, -1, out, cap, NULL, NULL) <= 0) out[0] = 0;
+    return 1;
+}
+
+/* An empty text writes the number as a DWORD. Returns 0 on failure. */
+int sys_policy_set(const wchar_t *key, const wchar_t *name, const wchar_t *text, uint32_t number) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &k, NULL) != ERROR_SUCCESS) return 0;
+    LONG e;
+    if (*text) {
+        e = RegSetValueExW(k, name, 0, REG_SZ, (const BYTE *)text, (DWORD)((wcslen(text) + 1) * sizeof(wchar_t)));
+    } else {
+        DWORD v = number;
+        e = RegSetValueExW(k, name, 0, REG_DWORD, (const BYTE *)&v, sizeof v);
+    }
+    RegCloseKey(k);
+    return e == ERROR_SUCCESS;
+}
+
+/* Deletes the value, and the key too if nothing else is in it. */
+int sys_policy_delete(const wchar_t *key, const wchar_t *name) {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_SET_VALUE | KEY_QUERY_VALUE | KEY_WOW64_64KEY, &k) != ERROR_SUCCESS) return 1;
+    LONG e = RegDeleteValueW(k, name);
+    DWORD keys = 1, values = 1;
+    RegQueryInfoKeyW(k, NULL, NULL, NULL, &keys, NULL, NULL, &values, NULL, NULL, NULL, NULL);
+    RegCloseKey(k);
+    if (keys == 0 && values == 0) RegDeleteKeyExW(HKEY_LOCAL_MACHINE, key, KEY_WOW64_64KEY, 0);
+    return e == ERROR_SUCCESS || e == ERROR_FILE_NOT_FOUND;
 }

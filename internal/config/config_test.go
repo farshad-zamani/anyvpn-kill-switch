@@ -95,7 +95,10 @@ func TestProtectedSites(t *testing.T) {
 		t.Fatal(warns)
 	}
 	again, warns := Parse(c.Render())
-	if len(warns) != 0 || !slices.Equal(again.Sites, c.Sites) {
+	if len(warns) != 0 || !slices.Equal(again.Sites, c.Sites) || !again.BrowserDNS {
 		t.Fatal(warns, again.Sites)
+	}
+	if off, _ := Parse("browser_dns = false\n"); off.BrowserDNS {
+		t.Fatal("browser_dns ignored")
 	}
 }
