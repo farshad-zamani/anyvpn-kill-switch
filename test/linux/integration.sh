@@ -38,6 +38,7 @@ ip netns exec inet ip link set veth1 up
 ip netns exec inet ip link set lo up
 ip route replace default via 10.200.0.1 dev veth0
 echo 93.184.216.34 >/tmp/ip
+echo 151.101.1.140 >/tmp/vpn-ip
 ip netns exec inet python3 "$HERE/fake-internet.py" &
 cp "$BIN" /usr/local/bin/anyvpn && chmod 755 /usr/local/bin/anyvpn
 cp /etc/hosts /tmp/hosts.before
@@ -178,6 +179,78 @@ check "commands need the token" '[[ $(api) == 401 ]]'
 check "commands work with it" '[[ $(api -H "Authorization: Bearer $token") == 200 ]]'
 check "a foreign Host name is refused" '[[ $(api -H "Authorization: Bearer $token" -H "Host: attacker.example") == 403 ]]'
 check "the page is served" "curl -s -m 5 http://127.0.0.1:$port/ | grep -q 'AnyVPN Kill Switch'"
+
+say "a VPN tunnel on this computer (WireGuard)"
+FAR=198.51.100.1 # a server on the Internet, reached through whatever is the default
+ip netns exec inet ip addr add $FAR/32 dev lo
+if command -v wg >/dev/null && ip link add wg-test type wireguard 2>/dev/null; then
+	ip link del wg-test
+	umask 077
+	wg genkey >/tmp/server.key
+	wg genkey >/tmp/client.key
+	ip netns exec inet ip link add wg-srv type wireguard
+	ip netns exec inet wg set wg-srv listen-port 51820 private-key /tmp/server.key \
+		peer "$(wg pubkey </tmp/client.key)" allowed-ips 10.8.0.2/32
+	ip netns exec inet ip addr add 10.8.0.1/24 dev wg-srv
+	ip netns exec inet ip link set wg-srv up
+	# as wg-quick does: everything through the tunnel, except its own packets
+	vpn_up() {
+		ip link add wg0 type wireguard
+		wg set wg0 private-key /tmp/client.key fwmark 51820 peer "$(wg pubkey </tmp/server.key)" \
+			endpoint 10.200.0.1:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 1
+		ip addr add 10.8.0.2/24 dev wg0
+		ip link set wg0 up
+		ip route add default dev wg0 table 51820
+		ip rule add not fwmark 51820 table 51820
+		ip rule add table main suppress_prefixlength 0
+	}
+	vpn_down() {
+		ip rule del not fwmark 51820 table 51820
+		ip rule del table main suppress_prefixlength 0
+		ip link del wg0
+	}
+	far() { curl -s -m 3 --noproxy '*' http://$FAR:8080/ | grep -q ok; }
+	sed -i "s#^service4 = .*#service4 = http://$FAR/#" /etc/anyvpn/anyvpn.ini
+	echo 93.184.216.34 >/tmp/ip      # the address without the VPN
+	echo 151.101.1.140 >/tmp/vpn-ip # the address of the VPN
+	rm -f /var/lib/anyvpn/state.json /var/lib/anyvpn/found.json
+	kill -TERM $DAEMON
+	wait $DAEMON 2>/dev/null
+	anyvpn off >/dev/null
+	start_daemon
+	vpn_up
+	check "the tunnel works" "until_ok far 10"
+	anyvpn on
+	reaches PROTECTED
+	check "the address of the VPN is accepted" 'anyvpn status | grep -q "151.101.1.140"'
+	check "its server was found" "anyvpn status | grep 'reachable while blocked' | grep -q 10.200.0.1"
+	check "traffic is locked to the tunnel" "anyvpn status | grep -q 'lock ON: traffic may only use wg0'"
+	check "the Internet is open through the VPN" far
+
+	vpn_down
+	refuse "nothing leaves outside the tunnel, from the first moment" far
+	reaches BLOCKED
+	refuse "still blocked" far
+
+	vpn_up
+	reaches PROTECTED 40
+	check "the VPN reconnected while blocked, and the Internet opened by itself" far
+
+	ip netns exec inet ip link set wg-srv down # the VPN server stops answering
+	check "no way around a dead tunnel" "until_ok '! far' 10"
+	reaches PAUSED 20
+	ip netns exec inet ip link set wg-srv up
+	reaches PROTECTED 40
+	check "open again" far
+	anyvpn off
+	vpn_down
+	sed -i "s#^service4 = .*#service4 = http://10.200.0.1/#" /etc/anyvpn/anyvpn.ini
+	kill -TERM $DAEMON
+	wait $DAEMON 2>/dev/null
+	start_daemon
+else
+	printf '   --   WireGuard is not available on this kernel\n'
+fi
 
 say "uninstall"
 anyvpn on

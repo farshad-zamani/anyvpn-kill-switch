@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The "Internet" of the integration test, in its own network namespace.
 
-port 80    the address check service: answers the address written in /tmp/ip
+port 80    the address check service: answers the address written in /tmp/ip, or
+           the one in /tmp/vpn-ip to whoever comes through the VPN (10.8.0.0/24)
 port 8080  an ordinary web site; /stream keeps sending until the connection ends
 port 53    a DNS server: every IPv4 name is 10.200.0.1
 """
@@ -14,7 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 class Check(BaseHTTPRequestHandler):
     def do_GET(self):
-        with open('/tmp/ip') as f:
+        through_vpn = self.client_address[0].startswith('10.8.0.')
+        with open('/tmp/vpn-ip' if through_vpn else '/tmp/ip') as f:
             body = f.read().encode()
         self.send_response(200)
         self.send_header('Content-Length', str(len(body)))
@@ -58,7 +60,7 @@ def dns():
 
 
 for port, handler in ((80, Check), (8080, Site)):
-    server = ThreadingHTTPServer(('10.200.0.1', port), handler)
+    server = ThreadingHTTPServer(('0.0.0.0', port), handler)
     server.daemon_threads = True
     server.handle_error = lambda *a: None
     threading.Thread(target=server.serve_forever, daemon=True).start()
