@@ -52,6 +52,28 @@ static int addr_zero(const SOCKADDR_INET *s) {
     return memcmp(&s->Ipv6.sin6_addr, z, 16) == 0;
 }
 
+/* One line for every adapter that is not disabled: {GUID}, 1 if it is connected,
+   its name. A quick look, for watching adapters. Returns -1 if it cannot. */
+int net_enabled_adapters(char *out, int cap) {
+    Buf b = {out, cap, 0};
+    out[0] = 0;
+    MIB_IF_TABLE2 *t;
+    if (GetIfTable2(&t) != NO_ERROR) return -1;
+    for (ULONG i = 0; i < t->NumEntries; i++) {
+        const MIB_IF_ROW2 *r = &t->Table[i];
+        if (r->InterfaceAndOperStatusFlags.FilterInterface) continue;
+        if (r->AdminStatus != NET_IF_ADMIN_STATUS_UP || r->OperStatus == IfOperStatusNotPresent) continue;
+        char name[3 * IF_MAX_STRING_SIZE + 3];
+        if (!WideCharToMultiByte(CP_UTF8, 0, r->Alias, -1, name, sizeof name, NULL, NULL)) name[0] = 0;
+        const GUID *g = &r->InterfaceGuid;
+        put(&b, "{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}\t%d\t%s\n", g->Data1, g->Data2, g->Data3,
+            g->Data4[0], g->Data4[1], g->Data4[2], g->Data4[3], g->Data4[4], g->Data4[5], g->Data4[6], g->Data4[7],
+            r->MediaConnectState == MediaConnectStateConnected, name);
+    }
+    FreeMibTable(t);
+    return 0;
+}
+
 /* Adapters through which the Internet is currently reached (IPv4 and IPv6). */
 int net_best_luids(uint64_t *out, int cap) {
     const char *targets[2] = {"1.1.1.1", "2606:4700:4700::1111"};

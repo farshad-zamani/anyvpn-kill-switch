@@ -678,7 +678,7 @@ func (e *Engine) recover(c policy.Channel, ip netip.Addr, loc policy.Location) {
 			return
 		}
 		e.lastBad, e.good = e.now(), 0
-		e.reason = fmt.Sprintf("%s address is %s (%s)", c, ip, loc)
+		e.reason = fmt.Sprintf("%s address is %s (%s), not an accepted one", c, ip, loc)
 		return
 	}
 	if c != policy.IPv4 && c != policy.IPv6 {
@@ -811,7 +811,8 @@ func (e *Engine) Tick() {
 // Lock approves the candidate and opens the Internet. It fails if the network
 // changed since the candidate was collected, or if any address is forbidden.
 // countries holds what the services reported. automatic is true for the first
-// lock, which nobody confirms.
+// lock, which nobody confirms: it is only for someone who has never accepted an
+// address (otherwise the caller uses Restore).
 func (e *Engine) Lock(cand policy.Candidate, countries map[netip.Addr]string, epoch uint64, proxyConfigured, automatic bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -820,6 +821,9 @@ func (e *Engine) Lock(cand policy.Candidate, countries map[netip.Addr]string, ep
 	}
 	if len(cand[policy.IPv4]) == 0 && len(cand[policy.IPv6]) == 0 {
 		return errors.New("no public address could be read")
+	}
+	if automatic && e.warned {
+		return errors.New("refused: another address replaced the one that was not acceptable; approve it if it is yours to use")
 	}
 	for ip, cc := range countries {
 		if cc != "" {
@@ -1021,6 +1025,16 @@ func (e *Engine) CurrentAddresses() policy.Candidate {
 type Memory struct {
 	Approved map[policy.Channel]policy.Saved `json:"approved,omitempty"`
 	Manual   bool                            `json:"manual,omitempty"` // only the user may reopen
+}
+
+// Forget takes an address out of remembered approvals, as Revoke does for a
+// running engine. It is for removing an address while protection is off.
+func (m Memory) Forget(r policy.Rules, ip netip.Addr) {
+	for c, s := range m.Approved {
+		a := policy.Import(s)
+		a.Remove(r, ip.Unmap())
+		m.Approved[c] = a.Export()
+	}
 }
 
 // Memory returns the current approvals. It reports false if there are none.

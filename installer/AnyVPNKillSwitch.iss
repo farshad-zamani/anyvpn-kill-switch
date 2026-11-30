@@ -85,6 +85,8 @@ Type: files; Name: "{app}\anyvpn-crash.log"
 Type: files; Name: "{app}\{#AppExe}.old"
 Type: files; Name: "{app}\update-*.tmp"
 Type: files; Name: "{app}\startup-task.tmp"
+Type: files; Name: "{app}\anyvpn-adapters.json"
+Type: files; Name: "{app}\anyvpn-adapter-choices.json"
 
 [Code]
 const

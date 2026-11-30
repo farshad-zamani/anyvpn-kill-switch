@@ -232,10 +232,47 @@ func TestLearningWithForbiddenAddressStaysClosed(t *testing.T) {
 	if _, closed, _ := r.e.Summary(); !closed {
 		t.Fatal("summary must say closed")
 	}
-	if err := r.e.Lock(one(ipA), nil, r.e.Epoch(), false, true); err != nil {
-		t.Fatal(err)
+	// the address that follows (a VPN connecting) is not taken on its own
+	err := r.e.Lock(one(ipA), nil, r.e.Epoch(), false, true)
+	if err == nil || !strings.HasPrefix(err.Error(), "refused") || r.fw.open {
+		t.Fatal("a new address was accepted without the user", err)
 	}
+	// the user approves it
+	r.lock(t, one(ipA))
 	r.expect(t, Armed)
+}
+
+// Removing an address also removes what its country or provider would accept,
+// also from what is remembered for the next start.
+func TestRemovedAddressStaysRemoved(t *testing.T) {
+	country := func(o *Options) { o.Rules.Follow = policy.FollowCountry }
+	r := newRig(country)
+	r.lock(t, one(ipA))
+	m, _ := r.e.Memory()
+	r.e.Revoke(ipA)
+	r.expect(t, Blocked)
+	after, ok := r.e.Memory()
+	if !ok || len(after.Approved[policy.IPv4].Countries) != 0 {
+		t.Fatal("the country is still remembered", after)
+	}
+
+	m.Forget(defaults().Rules, ipA) // removed while protection is off
+	for _, memory := range []Memory{after, m} {
+		next := newRig(country)
+		if !next.e.Restore(memory, false, "turned on") {
+			t.Fatal("not restored")
+		}
+		next.feed(policy.IPv4, ipA, 20)
+		next.expect(t, Blocked)
+		next.feed(policy.IPv4, ipA3, 20) // same country
+		next.expect(t, Blocked)
+	}
+
+	// what an older version left behind: a country without any address
+	next := newRig(country)
+	next.e.Restore(Memory{Approved: map[policy.Channel]policy.Saved{policy.IPv4: {Countries: []string{"DE"}, ASNs: []uint32{100}}}}, false, "x")
+	next.feed(policy.IPv4, ipA, 20)
+	next.expect(t, Blocked)
 }
 
 func TestAutomaticLockRefusesUnknownCountry(t *testing.T) {

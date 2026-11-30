@@ -27,6 +27,7 @@ void net_watch_start(void);
 int  net_wait(int ms);
 int  net_fingerprint(char *buf, int cap);
 int  net_best_luids(uint64_t *out, int cap);
+int  net_enabled_adapters(char *out, int cap);
 void net_proxy(char *buf, int cap);
 void net_programs(char *buf, int cap);
 int  net_adapter(uint64_t luid, uint32_t *ifType, int *hardware, char *name, int cap);
@@ -45,6 +46,7 @@ void     sys_console_init(void);
 int      sys_msgbox(const wchar_t *text, const wchar_t *title, int yesNo);
 void     sys_wait_process(uint32_t pid, uint32_t ms);
 void     sys_open(const wchar_t *url);
+void     sys_open_adapter_settings(void);
 void     sys_console(int newWindow);
 void     sys_running(const wchar_t **apps, int napps, char *running);
 void     sys_paths_of(const wchar_t **names, int nnames, char *paths, int cap);
@@ -73,7 +75,9 @@ void tray_quit(void);
 enum { UI_READY = 1, UI_APPROVE, UI_BLOCK, UI_CHECK, UI_POWER, UI_FOLLOW, UI_ADD_COUNTRY, UI_DEL_COUNTRY,
        UI_ROW_ALLOW, UI_ROW_BLOCK, UI_ROW_REMOVE, UI_ADD_RANGE, UI_PROGRAMS, UI_UPDATE, UI_CHECK_UPDATE,
        UI_SITE, UI_CONTACT, UI_ADD_ALWAYS, UI_DEL_ALWAYS, UI_ADD_GUARD, UI_DEL_GUARD, UI_GUARD_PICKED,
-       UI_AUTOSTART, UI_RANGE_FROM_ROWS, UI_ADD_SITE, UI_DEL_SITE };
+       UI_AUTOSTART, UI_RANGE_FROM_ROWS, UI_ADD_SITE, UI_DEL_SITE,
+       UI_NICS_OPENED, UI_NICS_CLOSED, UI_NIC_ENABLE, UI_NIC_DISABLE, UI_NIC_PREFER, UI_NIC_AUTO, UI_NIC_SETTINGS,
+       UI_NIC_HIDE, UI_NIC_UNHIDE, UI_NIC_WATCH, UI_NIC_SHOW_HIDDEN };
 enum { UI_HEADLINE = 1, UI_DETAIL, UI_INFO, UI_WARNING, UI_UPDATE_BUTTON, UI_POWER_BUTTON, UI_VERSION, UI_SITE_BOX };
 /* kinds of questions: a notice; yes/no with No preselected; yes/no with Yes
    preselected; yes/no/cancel (answer 1 yes, 2 no, 0 cancel) */
@@ -93,4 +97,11 @@ int  gui_ask(const wchar_t *text, int kind);
 int  gui_menu(const wchar_t *lines, int at);
 int  gui_browse(wchar_t *paths, int cap);
 void gui_close(void);
+/* the window of the network adapters */
+enum { UI_NIC_DISABLED = 1, UI_NIC_TUNNEL = 2, UI_NIC_PREFERRED = 4, UI_NIC_PRESENT = 8, /* of a row */
+       UI_NIC_KEEP = 16, UI_NIC_HIDDEN = 32, UI_NIC_WATCHED = 64 };
+void gui_nic_list(int havePreference, int hidden, const wchar_t *lines);
+void gui_nic_status(const wchar_t *text);
+void gui_nic_busy(int busy);
+int  gui_nic_ask(const wchar_t *text, int kind);
 #endif

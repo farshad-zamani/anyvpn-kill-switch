@@ -157,8 +157,11 @@ check "the name leads to this computer" "until_ok 'getent ahostsv4 blocked.test 
 check "also a subdomain that is not listed" "until_ok 'getent ahostsv4 deep.er.blocked.test | grep -q 127.53.' 10"
 check "other names still resolve" 'getent ahostsv4 elsewhere.test | grep -q 10.200.0.1'
 check "a visit shows why" "curl -s -m 5 --noproxy '*' http://blocked.test/ | grep -q 'This site is protected'"
-echo 93.184.216.34 >/tmp/ip
+echo 93.184.216.34 >/tmp/ip # not the address approved last
 anyvpn on
+reaches BLOCKED
+refuse "a new address is not taken on its own when protection is turned on" web
+echo 151.101.1.140 >/tmp/ip # the approved one
 reaches PROTECTED
 check "open while protected" "until_ok 'getent ahostsv4 deep.er.blocked.test | grep -q 10.200.0.1' 10"
 check "the hosts file is clean while open" '! grep -q blocked.test /etc/hosts'
@@ -214,10 +217,11 @@ if command -v wg >/dev/null && ip link add wg-test type wireguard 2>/dev/null; t
 	sed -i "s#^service4 = .*#service4 = http://$FAR/#" /etc/anyvpn/anyvpn.ini
 	echo 93.184.216.34 >/tmp/ip      # the address without the VPN
 	echo 151.101.1.140 >/tmp/vpn-ip # the address of the VPN
-	rm -f /var/lib/anyvpn/state.json /var/lib/anyvpn/found.json
 	kill -TERM $DAEMON
 	wait $DAEMON 2>/dev/null
 	anyvpn off >/dev/null
+	# forget everything, as on a computer that has never been protected
+	rm -f /var/lib/anyvpn/state.json /var/lib/anyvpn/history.json /var/lib/anyvpn/found.json
 	start_daemon
 	vpn_up
 	check "the tunnel works" "until_ok far 10"
@@ -254,6 +258,7 @@ else
 fi
 
 say "uninstall"
+echo 151.101.1.140 >/tmp/ip # the address approved last, with or without the VPN test
 anyvpn on
 reaches PROTECTED
 refuse "cleanup is refused while the service runs" 'anyvpn cleanup'

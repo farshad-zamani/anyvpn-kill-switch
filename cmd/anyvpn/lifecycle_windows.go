@@ -160,6 +160,19 @@ func (d *daemon) saveMemory(clean bool) {
 	if clean {
 		m.Manual = false
 	}
+	d.writeMemory(m)
+}
+
+// forgetRemembered takes an address out of what the next start would accept,
+// while protection is off and no engine holds the approvals.
+func (d *daemon) forgetRemembered(ip netip.Addr) {
+	if m := d.loadMemory(); len(m.Approved) > 0 {
+		m.Forget(d.cfg.Rules(), ip)
+		d.writeMemory(m)
+	}
+}
+
+func (d *daemon) writeMemory(m engine.Memory) {
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return
@@ -217,6 +230,7 @@ func (d *daemon) runStandby() {
 		go d.guardLoop()
 		go d.siteLoop()
 		go d.saveHistory()
+		go d.watchAdapters()
 		for range time.Tick(2 * time.Second) {
 			d.updateTray()
 		}

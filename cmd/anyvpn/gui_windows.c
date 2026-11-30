@@ -33,6 +33,15 @@ extern void goGUI(int action, wchar_t *arg);
 #define WM_G_AUTOSTART (WM_APP + 28)
 #define WM_G_RANGE     (WM_APP + 29)
 #define WM_G_BROWSE    (WM_APP + 30)
+#define WM_G_NIC_LIST   (WM_APP + 31)
+#define WM_G_NIC_STATUS (WM_APP + 32)
+#define WM_G_NIC_BUSY   (WM_APP + 33)
+#define WM_G_NIC_ASK    (WM_APP + 34)
+
+#define NIC_CLASS L"AnyVPNAdapters"
+#define NIC_W 800
+#define NIC_H 466
+#define NIC_MAX 128
 
 enum {
     ID_APPROVE = 101, ID_BLOCK, ID_CHECK, ID_PROGRAMS, ID_FOLLOW, ID_POWER, ID_UPDATE,
@@ -40,7 +49,9 @@ enum {
     ID_ALWAYS, ID_ALWAYS_COUNTRY, ID_ADD_ALWAYS, ID_DEL_ALWAYS,
     ID_ROWS, ID_ROW_ALLOW, ID_ROW_BLOCK, ID_ROW_REMOVE, ID_RANGE_SIZE, ID_RANGE, ID_ADD_RANGE, ID_RANGE_HINT,
     ID_GUARD, ID_ADD_GUARD, ID_DEL_GUARD, ID_SITES, ID_SITE, ID_ADD_SITE, ID_DEL_SITE, ID_AUTOSTART,
-    ID_HINT, ID_INFO, ID_WARNING, ID_FOOT_SITE, ID_FOOT_CONTACT, ID_FOOT_VERSION
+    ID_HINT, ID_INFO, ID_WARNING, ID_FOOT_SITE, ID_FOOT_CONTACT, ID_FOOT_VERSION, ID_NICS,
+    ID_NIC_INTRO = 301, ID_NIC_LIST, ID_NIC_ENABLE, ID_NIC_DISABLE, ID_NIC_PREFER, ID_NIC_AUTO,
+    ID_NIC_SETTINGS, ID_NIC_CLOSE, ID_NIC_STATUS, ID_NIC_HIDE, ID_NIC_SHOW_HIDDEN
 };
 
 static HWND wnd;
@@ -59,12 +70,17 @@ static int filling; /* the list is being rewritten: selection changes are not th
 
 static HWND item(int id) { return GetDlgItem(wnd, id); }
 
-static HWND make(const wchar_t *cls, const wchar_t *text, DWORD style, DWORD ex,
-                 int x, int y, int w, int h, int id, HFONT f) {
+static HWND child(HWND parent, const wchar_t *cls, const wchar_t *text, DWORD style, DWORD ex,
+                  int x, int y, int w, int h, int id, HFONT f) {
     HWND c = CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h),
-                             wnd, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
+                             parent, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
     SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
     return c;
+}
+
+static HWND make(const wchar_t *cls, const wchar_t *text, DWORD style, DWORD ex,
+                 int x, int y, int w, int h, int id, HFONT f) {
+    return child(wnd, cls, text, style, ex, x, y, w, h, id, f);
 }
 
 static void button(const wchar_t *text, int x, int y, int w, int h, int id) {
@@ -115,6 +131,7 @@ static void create_controls(const wchar_t *version) {
     SendMessageW(item(ID_FOLLOW), CB_ADDSTRING, 0, (LPARAM)L"Only this address");
     SendMessageW(item(ID_FOLLOW), CB_ADDSTRING, 0, (LPARAM)L"Same country");
     SendMessageW(item(ID_FOLLOW), CB_ADDSTRING, 0, (LPARAM)L"Same country + provider");
+    button(L"Network adapters\x2026", 750, 96, 150, 30, ID_NICS);
     button(L"Turn off", WIN_W - 130, 96, 114, 30, ID_POWER);
 
     /* countries */
@@ -459,6 +476,257 @@ static int browse_programs(struct browse *b) {
     return n;
 }
 
+/* ---- the network adapters ------------------------------------------------ */
+
+static HWND nicWnd;
+static wchar_t nicIds[NIC_MAX][48];
+static int nicFlags[NIC_MAX];
+static int nicCount, nicBusy, nicPreference, nicHidden;
+static int nicFilling; /* the list is being rewritten: changes are not the user's */
+static int nicUnhide;  /* what the hide button does for the selection */
+
+static int nic_next(int after) {
+    int i = (int)SendDlgItemMessageW(nicWnd, ID_NIC_LIST, LVM_GETNEXTITEM, (WPARAM)after, LVNI_SELECTED);
+    return i >= 0 && i < nicCount ? i : -1;
+}
+
+/* The selected row, or -1 if none or several are selected. */
+static int nic_selected(void) {
+    int i = nic_next(-1);
+    return i >= 0 && nic_next(i) < 0 ? i : -1;
+}
+
+static void nic_enable_controls(void) {
+    if (!nicWnd) return;
+    int i = nic_selected();
+    int ok = i >= 0 && !nicBusy;
+    int f = ok ? nicFlags[i] : 0;
+    /* Hide, unless everything selected that could be changed is hidden already */
+    int canHide = 0, canUnhide = 0;
+    for (int r = nic_next(-1); r >= 0; r = nic_next(r)) {
+        if (nicFlags[r] & UI_NIC_HIDDEN) canUnhide = 1;
+        else if (!(nicFlags[r] & UI_NIC_KEEP)) canHide = 1;
+    }
+    nicUnhide = canUnhide && !canHide;
+    SetDlgItemTextW(nicWnd, ID_NIC_HIDE, nicUnhide ? L"Unhide" : L"Hide");
+    EnableWindow(GetDlgItem(nicWnd, ID_NIC_HIDE), canHide || canUnhide);
+    wchar_t show[64];
+    _snwprintf(show, 63, L"Show hidden adapters (%d)", nicHidden);
+    show[63] = 0;
+    SetDlgItemTextW(nicWnd, ID_NIC_SHOW_HIDDEN, show);
+    EnableWindow(GetDlgItem(nicWnd, ID_NIC_ENABLE), ok && (f & UI_NIC_DISABLED));
+    EnableWindow(GetDlgItem(nicWnd, ID_NIC_DISABLE), ok && !(f & UI_NIC_DISABLED) && (f & UI_NIC_PRESENT));
+    EnableWindow(GetDlgItem(nicWnd, ID_NIC_PREFER),
+                 ok && !(f & (UI_NIC_DISABLED | UI_NIC_TUNNEL | UI_NIC_PREFERRED)) && (f & UI_NIC_PRESENT));
+    EnableWindow(GetDlgItem(nicWnd, ID_NIC_AUTO), !nicBusy && nicPreference);
+}
+
+/* lines of tab separated fields: id, flags, adapter, device, status, Internet */
+static void nic_fill(const wchar_t *text) {
+    if (!nicWnd) return;
+    HWND list = GetDlgItem(nicWnd, ID_NIC_LIST);
+    static wchar_t keep[NIC_MAX][48];
+    int kept = 0;
+    for (int r = nic_next(-1); r >= 0 && kept < NIC_MAX; r = nic_next(r)) wcscpy(keep[kept++], nicIds[r]);
+    wchar_t focus[48] = L"";
+    int at = (int)SendMessageW(list, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_FOCUSED);
+    if (at >= 0 && at < nicCount) wcscpy(focus, nicIds[at]);
+    int top = (int)SendMessageW(list, LVM_GETTOPINDEX, 0, 0);
+    int page = (int)SendMessageW(list, LVM_GETCOUNTPERPAGE, 0, 0);
+    nicFilling = 1;
+    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(list, LVM_DELETEALLITEMS, 0, 0);
+    nicCount = 0;
+    wchar_t *copy = _wcsdup(text);
+    int row = 0;
+    for (wchar_t *line = copy; line && *line && row < NIC_MAX;) {
+        wchar_t *next = wcschr(line, L'\n');
+        if (next) *next++ = 0;
+        wchar_t *field[6] = {line, L"", L"", L"", L"", L""};
+        for (int i = 1; i < 6; i++) {
+            wchar_t *tab = wcschr(field[i - 1], L'\t');
+            if (!tab) break;
+            *tab = 0;
+            field[i] = tab + 1;
+        }
+        wcsncpy(nicIds[row], field[0], 47);
+        nicIds[row][47] = 0;
+        nicFlags[row] = _wtoi(field[1]);
+        for (int col = 0; col < 5; col++) { /* the first column holds only the box */
+            LVITEMW it;
+            memset(&it, 0, sizeof it);
+            it.mask = LVIF_TEXT;
+            it.iItem = row;
+            it.iSubItem = col;
+            it.pszText = col == 0 ? L"" : field[col + 1];
+            SendMessageW(list, col == 0 ? LVM_INSERTITEMW : LVM_SETITEMW, 0, (LPARAM)&it);
+        }
+        ListView_SetCheckState(list, row, (nicFlags[row] & UI_NIC_WATCHED) != 0);
+        LVITEMW s;
+        memset(&s, 0, sizeof s);
+        for (int k = 0; k < kept; k++)
+            if (wcscmp(keep[k], nicIds[row]) == 0) s.state |= LVIS_SELECTED;
+        if (focus[0] && wcscmp(focus, nicIds[row]) == 0) s.state |= LVIS_FOCUSED;
+        if (s.state) {
+            s.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+            SendMessageW(list, LVM_SETITEMSTATE, row, (LPARAM)&s);
+        }
+        row++;
+        nicCount = row;
+        line = next;
+    }
+    free(copy);
+    if (top > 0 && page > 0 && row > 0)
+        SendMessageW(list, LVM_ENSUREVISIBLE, top + page - 1 < row ? top + page - 1 : row - 1, FALSE);
+    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(list, NULL, TRUE);
+    nicFilling = 0;
+    nic_enable_controls();
+}
+
+/* Hides or shows the selected adapters: one id per line. */
+static void nic_hide(void) {
+    static wchar_t ids[NIC_MAX * 50];
+    int used = 0;
+    for (int r = nic_next(-1); r >= 0; r = nic_next(r)) {
+        int f = nicFlags[r];
+        if (nicUnhide ? !(f & UI_NIC_HIDDEN) : (f & (UI_NIC_HIDDEN | UI_NIC_KEEP))) continue;
+        int len = (int)wcslen(nicIds[r]);
+        wcscpy(ids + used, nicIds[r]);
+        used += len;
+        ids[used++] = L'\n';
+    }
+    ids[used] = 0;
+    if (used) goGUI(nicUnhide ? UI_NIC_UNHIDE : UI_NIC_HIDE, ids);
+}
+
+/* A Notify box was ticked or cleared. */
+static void nic_changed(const NMLISTVIEW *v) {
+    UINT now = v->uNewState & LVIS_STATEIMAGEMASK, before = v->uOldState & LVIS_STATEIMAGEMASK;
+    if (before && now && now != before && v->iItem >= 0 && v->iItem < nicCount) {
+        int on = now == INDEXTOSTATEIMAGEMASK(2);
+        nicFlags[v->iItem] = on ? nicFlags[v->iItem] | UI_NIC_WATCHED : nicFlags[v->iItem] & ~UI_NIC_WATCHED;
+        wchar_t name[256] = L"";
+        LVITEMW it;
+        memset(&it, 0, sizeof it);
+        it.iSubItem = 1;
+        it.pszText = name;
+        it.cchTextMax = 255;
+        SendMessageW(v->hdr.hwndFrom, LVM_GETITEMTEXTW, v->iItem, (LPARAM)&it);
+        wchar_t arg[340];
+        _snwprintf(arg, 339, L"%d\t%d\t%ls\t%ls", on, nicFlags[v->iItem], nicIds[v->iItem], name);
+        arg[339] = 0;
+        goGUI(UI_NIC_WATCH, arg);
+    }
+    nic_enable_controls();
+}
+
+static void nic_command(int id) {
+    int i = nic_selected();
+    switch (id) {
+    case ID_NIC_ENABLE: if (i >= 0) goGUI(UI_NIC_ENABLE, nicIds[i]); break;
+    case ID_NIC_DISABLE: if (i >= 0) goGUI(UI_NIC_DISABLE, nicIds[i]); break;
+    case ID_NIC_PREFER: if (i >= 0) goGUI(UI_NIC_PREFER, nicIds[i]); break;
+    case ID_NIC_AUTO: goGUI(UI_NIC_AUTO, L""); break;
+    case ID_NIC_SETTINGS: goGUI(UI_NIC_SETTINGS, L""); break;
+    case ID_NIC_HIDE: nic_hide(); break;
+    case ID_NIC_SHOW_HIDDEN:
+        goGUI(UI_NIC_SHOW_HIDDEN, IsDlgButtonChecked(nicWnd, ID_NIC_SHOW_HIDDEN) == BST_CHECKED ? L"1" : L"0");
+        break;
+    case ID_NIC_CLOSE:
+    case IDCANCEL: DestroyWindow(nicWnd); break;
+    }
+}
+
+static LRESULT CALLBACK nic_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    switch (msg) {
+    case WM_COMMAND:
+        nic_command(LOWORD(w));
+        return 0;
+    case WM_NOTIFY: {
+        NMHDR *n = (NMHDR *)l;
+        if (n->idFrom == ID_NIC_LIST && n->code == LVN_ITEMCHANGED && !nicFilling) nic_changed((const NMLISTVIEW *)l);
+        return 0;
+    }
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = (HDC)w;
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, GetDlgCtrlID((HWND)l) == ID_NIC_STATUS ? RGB(95, 99, 104) : RGB(25, 25, 25));
+        SetBkColor(dc, RGB(255, 255, 255));
+        return (LRESULT)white;
+    }
+    case WM_CLOSE:
+        DestroyWindow(h);
+        return 0;
+    case WM_DESTROY:
+        nicWnd = NULL;
+        nicCount = 0;
+        goGUI(UI_NICS_CLOSED, L"");
+        return 0;
+    }
+    return DefWindowProcW(h, msg, w, l);
+}
+
+static void nic_open(void) {
+    if (nicWnd) {
+        ShowWindow(nicWnd, SW_RESTORE);
+        SetForegroundWindow(nicWnd);
+        return;
+    }
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    static int registered;
+    if (!registered) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof wc);
+        wc.lpfnWndProc = nic_proc;
+        wc.hInstance = inst;
+        wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+        wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        wc.hbrBackground = white;
+        wc.lpszClassName = NIC_CLASS;
+        RegisterClassW(&wc);
+        registered = 1;
+    }
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    RECT r = {0, 0, S(NIC_W), S(NIC_H)};
+    AdjustWindowRect(&r, style, FALSE);
+    int cx = r.right - r.left, cy = r.bottom - r.top;
+    RECT over;
+    GetWindowRect(wnd, &over);
+    int x = over.left + (over.right - over.left - cx) / 2, y = over.top + (over.bottom - over.top - cy) / 2;
+    nicWnd = CreateWindowExW(0, NIC_CLASS, L"Network adapters", style, x > 0 ? x : 0, y > 0 ? y : 0, cx, cy,
+                             wnd, NULL, inst, NULL);
+    if (!nicWnd) return;
+    nicBusy = nicPreference = nicCount = nicHidden = 0;
+    child(nicWnd, L"STATIC",
+          L"Choose where your Internet comes from, and turn adapters on or off. This is the list of Windows Settings. "
+          L"Tick Notify to be told while that adapter is not disabled. Hide the ones you never use.",
+          SS_NOPREFIX, 0, 14, 10, NIC_W - 28, 36, ID_NIC_INTRO, font);
+    HWND list = child(nicWnd, WC_LISTVIEW, L"", WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS,
+                      WS_EX_CLIENTEDGE, 14, 52, NIC_W - 28, 292, ID_NIC_LIST, font);
+    SendMessageW(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_CHECKBOXES);
+    column(list, 0, L"Notify", 52);
+    column(list, 1, L"Adapter", 190);
+    column(list, 2, L"Device", 225);
+    column(list, 3, L"Status", 100);
+    column(list, 4, L"Internet", 184);
+    child(nicWnd, L"BUTTON", L"Enable", WS_TABSTOP, 0, 14, 354, 80, 30, ID_NIC_ENABLE, font);
+    child(nicWnd, L"BUTTON", L"Disable", WS_TABSTOP, 0, 100, 354, 80, 30, ID_NIC_DISABLE, font);
+    child(nicWnd, L"BUTTON", L"Use for Internet", WS_TABSTOP, 0, 190, 354, 124, 30, ID_NIC_PREFER, font);
+    child(nicWnd, L"BUTTON", L"Automatic order", WS_TABSTOP, 0, 320, 354, 120, 30, ID_NIC_AUTO, font);
+    child(nicWnd, L"BUTTON", L"Hide", WS_TABSTOP, 0, 450, 354, 80, 30, ID_NIC_HIDE, font);
+    child(nicWnd, L"BUTTON", L"Windows settings", WS_TABSTOP, 0, 560, 354, 130, 30, ID_NIC_SETTINGS, font);
+    child(nicWnd, L"BUTTON", L"Close", WS_TABSTOP, 0, NIC_W - 94, 354, 80, 30, ID_NIC_CLOSE, font);
+    child(nicWnd, L"BUTTON", L"Show hidden adapters (0)", WS_TABSTOP | BS_AUTOCHECKBOX, 0, 16, 392, 300, 20,
+          ID_NIC_SHOW_HIDDEN, font);
+    child(nicWnd, L"STATIC", L"", SS_NOPREFIX, 0, 14, 420, NIC_W - 28, 36, ID_NIC_STATUS, font);
+    nic_enable_controls();
+    ShowWindow(nicWnd, SW_SHOWNORMAL);
+    SetForegroundWindow(nicWnd);
+    SetFocus(list);
+    goGUI(UI_NICS_OPENED, L"");
+}
+
 static void command(int id, int code); /* the Enter key calls it again */
 static void command(int id, int code) {
     wchar_t text[700] = L"";
@@ -469,6 +737,7 @@ static void command(int id, int code) {
     case ID_PROGRAMS: emit(UI_PROGRAMS, L""); break;
     case ID_POWER: emit(UI_POWER, L""); break;
     case ID_UPDATE: emit(UI_UPDATE, L""); break;
+    case ID_NICS: nic_open(); break;
     case ID_ADD_GUARD: emit(UI_ADD_GUARD, L""); break;
     case ID_AUTOSTART:
         emit(UI_AUTOSTART, SendMessageW(item(ID_AUTOSTART), BM_GETCHECK, 0, 0) == BST_CHECKED ? L"off" : L"on");
@@ -557,6 +826,35 @@ static void command(int id, int code) {
     }
 }
 
+/* The button of the network adapters stands out with a blue border. */
+static LRESULT accent_button(const NMCUSTOMDRAW *d) {
+    if (d->dwDrawStage != CDDS_PREPAINT) return CDRF_DODEFAULT;
+    HDC dc = d->hdc;
+    RECT r = d->rc;
+    FillRect(dc, &r, white);
+    HPEN pen = CreatePen(PS_INSIDEFRAME, S(2), RGB(0, 103, 192));
+    HBRUSH face = CreateSolidBrush(d->uItemState & CDIS_SELECTED ? RGB(204, 228, 247)
+                                   : d->uItemState & CDIS_HOT ? RGB(229, 241, 251) : RGB(255, 255, 255));
+    HGDIOBJ oldPen = SelectObject(dc, pen), oldBrush = SelectObject(dc, face), oldFont = SelectObject(dc, font);
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, S(8), S(8));
+    wchar_t text[64] = L"";
+    GetWindowTextW(d->hdr.hwndFrom, text, 63);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(0, 84, 153));
+    DrawTextW(dc, text, -1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+    if ((d->uItemState & (CDIS_FOCUS | CDIS_SHOWKEYBOARDCUES)) == (CDIS_FOCUS | CDIS_SHOWKEYBOARDCUES)) {
+        InflateRect(&r, -S(4), -S(4));
+        SetTextColor(dc, RGB(0, 0, 0));
+        DrawFocusRect(dc, &r);
+    }
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldFont);
+    DeleteObject(pen);
+    DeleteObject(face);
+    return CDRF_SKIPDEFAULT;
+}
+
 static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_PAINT:
@@ -567,6 +865,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         return 0;
     case WM_NOTIFY: {
         NMHDR *n = (NMHDR *)l;
+        if (n->idFrom == ID_NICS && n->code == NM_CUSTOMDRAW) return accent_button((const NMCUSTOMDRAW *)l);
         if (n->idFrom == ID_ROWS && n->code == LVN_ITEMCHANGED) {
             NMLISTVIEW *v = (NMLISTVIEW *)l;
             if (!filling && ((v->uNewState ^ v->uOldState) & LVIS_SELECTED)) {
@@ -642,6 +941,25 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     case WM_G_CLOSE:
         DestroyWindow(h);
         return 0;
+    case WM_G_NIC_LIST:
+        nicPreference = LOWORD(w);
+        nicHidden = HIWORD(w);
+        nic_fill((const wchar_t *)l);
+        return 0;
+    case WM_G_NIC_STATUS:
+        if (nicWnd) SetDlgItemTextW(nicWnd, ID_NIC_STATUS, (const wchar_t *)l);
+        return 0;
+    case WM_G_NIC_BUSY:
+        nicBusy = (int)w;
+        nic_enable_controls();
+        return 0;
+    case WM_G_NIC_ASK: {
+        if (!nicWnd) return 0; /* closed meanwhile: nothing is changed */
+        UINT style = w == UI_ASK_TELL ? MB_OK | MB_ICONINFORMATION
+                   : w == UI_ASK_CAREFUL ? MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING
+                   : MB_YESNO | MB_ICONQUESTION;
+        return MessageBoxW(nicWnd, (const wchar_t *)l, L"Network adapters", style) == IDYES;
+    }
     case WM_DESTROY:
         InterlockedExchange(&ready, 0);
         PostQuitMessage(0);
@@ -714,6 +1032,7 @@ void gui_run(const wchar_t *version) {
 
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) {
+        if (nicWnd && IsDialogMessageW(nicWnd, &m)) continue;
         if (IsDialogMessageW(wnd, &m)) continue;
         TranslateMessage(&m);
         DispatchMessageW(&m);
@@ -741,3 +1060,9 @@ int  gui_browse(wchar_t *paths, int cap) {
     return (int)post(WM_G_BROWSE, 0, (LPARAM)&b);
 }
 void gui_close(void) { if (ready) PostMessageW(wnd, WM_G_CLOSE, 0, 0); }
+void gui_nic_list(int havePreference, int hidden, const wchar_t *lines) {
+    post(WM_G_NIC_LIST, MAKEWPARAM(havePreference, hidden), (LPARAM)lines);
+}
+void gui_nic_status(const wchar_t *text) { post(WM_G_NIC_STATUS, 0, (LPARAM)text); }
+void gui_nic_busy(int busy) { post(WM_G_NIC_BUSY, busy, 0); }
+int  gui_nic_ask(const wchar_t *text, int kind) { return (int)post(WM_G_NIC_ASK, kind, (LPARAM)text); }

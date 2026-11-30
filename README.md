@@ -48,7 +48,7 @@ wherever it runs.
 
 You accept an address once. While your public address matches, the status is
 **Protected** and the Internet is open. The moment it does not, the Internet is
-blocked.
+blocked. [A new address is never accepted on its own](#which-addresses-are-accepted).
 
 ## Features
 
@@ -65,6 +65,9 @@ blocked.
   One domain covers all of its subdomains.
 - **[Block apps unless protected](#programs-online-only-while-protected)**
   (Windows).
+- **[Choose where your Internet comes from](#network-adapters)**, turn network
+  adapters on or off, hide the unused ones and be warned while a chosen one is
+  not disabled (Windows).
 - **[Protect from system start](#protect-from-system-start).**
 - **Rotating VPN addresses.** Accept only the exact address, any address in the
   same country, or the same country *and* network provider.
@@ -87,6 +90,7 @@ blocked.
 | VPN on this computer, while blocked | you choose its **program** | its **server** stays reachable ([found automatically](#your-vpn-on-linux-and-macos) or added) | its **server** stays reachable (found or added) |
 | Websites only while protected | yes | yes | yes (turn off the browser's secure DNS) |
 | Programs only while protected | yes | no | no |
+| Network adapter management | yes | no | no |
 | Protect from system start | at sign-in | before the network starts | a few seconds after start-up |
 | Updates | signed one-click update | tells you; install the new package | tells you; install the new package |
 | Messages | tray | desktop notifications | notifications |
@@ -96,6 +100,19 @@ blocked.
 The icon in the tray, the title bar and the task bar shows the state at a glance.
 
 ![Tray icon states: green protected, red blocked, yellow checking, grey off](docs/tray-icon-states.png)
+
+## What's new in 1.4.0
+
+- **[Network adapters](#network-adapters)** (Windows): the adapter list of Windows
+  Settings inside the program, with enable, disable and the choice of the
+  connection your Internet comes from. Hide the adapters you never use, and tick
+  **Notify** to be warned while an adapter is not disabled.
+- **Fixed: a new address could be accepted without you.** Turning protection on
+  or starting the program again locked whatever address was in use, for example
+  another VPN location. Now it waits for an address you accepted before, or for
+  **Approve address**. All three systems.
+- **Fixed:** a removed address also takes its country and provider out of what is
+  remembered, also when it is removed while protection is off.
 
 ## What's new in 1.3.0
 
@@ -118,7 +135,8 @@ The icon in the tray, the title bar and the task bar shows the state at a glance
 1. Download [`AnyVPNKillSwitch-Setup.exe`](https://github.com/farshad-zamani/anyvpn-kill-switch/releases/latest/download/AnyVPNKillSwitch-Setup.exe)
    and run it. To update later, run the newer setup program: settings are kept.
 2. Connect your VPN.
-3. Open **AnyVPN Kill Switch**. Your current address is locked: **Protected**.
+3. Open **AnyVPN Kill Switch**. The first time, your current address is locked:
+   **Protected**.
 4. VPN program running on this PC? Press **VPN program** and choose it, so it can
    reconnect while the Internet is blocked.
 5. Optional: add countries, protected programs and websites, and turn on **Start
@@ -182,6 +200,7 @@ Windows: open the text panel (tray menu) and type `test`. Linux and macOS:
 | VPN program (Windows) | Choose programs that stay online while blocked |
 | VPN servers (Linux, macOS) | Servers that stay reachable while blocked |
 | Accept | Only this address / same country / same country + provider |
+| Network adapters (Windows) | Enable, disable or prefer a network connection |
 | No Internet from these countries | Add or remove blocked countries |
 | Always allow these countries | Addresses there need no approval |
 | Accepted addresses | Always allow, never allow or remove addresses; make a range |
@@ -195,6 +214,50 @@ choose how wide it should be, and press **Always allow this range**.
 On Linux and macOS the window is a page on this computer only. `anyvpn ui` (or
 the application icon) asks for administrator rights and opens it with a link
 that works once.
+
+## Network adapters
+
+![Network adapters window of AnyVPN Kill Switch: Windows network connections with status, the Internet source, VPN tunnel, notify check boxes and hidden adapters](docs/anyvpn-network-adapters-windows.png)
+
+*Windows.* The **Network adapters** button shows the same adapters as Windows
+Settings > Network & internet > Advanced network settings, with their status and
+where your Internet comes from now (**In use**). A VPN on this computer is shown
+as **VPN tunnel**.
+
+- **Enable / Disable** do what the buttons in Windows Settings do. You are asked
+  first if you would disable the connection in use, your VPN adapter or your only
+  network card.
+- **Use for Internet** makes Windows prefer that connection (by setting its
+  interface metric to 10), also after a restart. Your VPN keeps running over it;
+  if the change would send traffic around the VPN, it is undone.
+- **Automatic order** gives the preferred adapter its earlier priority back.
+  Uninstalling does the same. Adapters you disabled stay disabled, as in Windows.
+- **Notify** (the box in front of an adapter): while that adapter is not
+  disabled, you are told, in a Windows notification and in the window. The
+  message comes when the box is ticked, when the program starts, when the adapter
+  is enabled again and when it connects later. Use it for a connection that
+  should stay off. It works while the kill switch is in the tray, also with
+  protection off.
+- **Hide** takes the selected adapters (Ctrl or Shift for several) out of the
+  list, for example old virtual adapters. Nothing changes in Windows. **Show
+  hidden adapters** lists them again, with **Unhide**. The adapter that carries
+  your Internet or your VPN is always shown.
+
+Changing the connection usually changes your public address, so the kill switch
+blocks until it is accepted. To join a Wi-Fi network, use Windows itself
+(**Windows settings** button).
+
+## Which addresses are accepted
+
+- the address in use **the very first time** protection is turned on;
+- an address you accept with **Approve address**;
+- addresses covered by your own choices: **Accept** (same country or provider),
+  ranges and countries you always allow.
+
+Nothing else opens the Internet. Turning protection on again, or starting the
+computer, waits for one of these; with another address (another VPN location,
+for example) the Internet stays blocked until you approve it. **Remove** takes an
+address out of the list and out of what is remembered.
 
 ## Reconnecting by itself
 
@@ -481,9 +544,9 @@ On a metered connection, `tripwire_beat = 3000`, `interval = 5` and
 
 ### How do I block the Internet when my VPN disconnects?
 
-Install AnyVPN Kill Switch, connect your VPN and turn protection on. It locks the
-current address. When the VPN drops, the address changes and the Internet is
-blocked until the accepted address is back.
+Install AnyVPN Kill Switch, connect your VPN and turn protection on. The first
+time, it locks the current address. When the VPN drops, the address changes and
+the Internet is blocked until the accepted address is back.
 
 ### Is there a kill switch for Linux that works with any VPN?
 
@@ -506,10 +569,16 @@ the address you accepted (your VPN) is in use and verified.
 Yes, on all three systems: add the domain under **Sites only while protected**.
 One entry covers all subdomains.
 
+### Why is my new VPN server or location blocked?
+
+Because you have not accepted that address yet. Press **Approve address** (Linux
+and macOS also: `sudo anyvpn approve`). To accept every server of your provider
+in that country, set **Accept** to **Same country + provider**.
+
 ### Will it reconnect by itself?
 
 Yes. When your accepted IP address, or an address in an always allowed country or
-range, is back, the Internet opens without a click.
+range, is back, the Internet opens without a click. A new address waits for you.
 
 ### Is it free? Does it collect data?
 
@@ -559,6 +628,7 @@ go run ./tools/icongen                        # redraw the icons
 | `internal/detect` | Address checks, STUN, tripwire |
 | `internal/policy`, `internal/config`, `internal/history` | Which addresses are accepted |
 | `internal/guard`, `internal/sites`, `internal/autostart` | Protected programs and websites, start with Windows |
+| `internal/netadapters` | Network adapter list and changes (Windows) |
 | `internal/update`, `tools/release`, `release.ps1` | Signed releases and updates |
 | `internal/geo`, `tools/geogen` | Offline location data |
 | `test` | End-to-end tests, run by GitHub on every change |

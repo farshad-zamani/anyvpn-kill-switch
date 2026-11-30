@@ -319,6 +319,11 @@ func (d *Daemon) turnOn(reason string, resume, boot bool) {
 	cfg := d.snap.Load()
 	memory := d.loadMemory()
 	leftover := d.p.Leftover()
+	// Once the user has accepted an address, a new one is never taken on its own:
+	// protection opens on an accepted address, or after an approval.
+	if len(memory.Approved) > 0 || len(cfg.TrustRanges) > 0 || len(cfg.AllowCountry) > 0 || len(d.hist.List()) > 0 {
+		resume = true
+	}
 
 	s := &session{on: true, events: make(chan engine.Event, 256), interval: cfg.Interval, maxAge: cfg.MaxUnverified, tripOn: cfg.Tripwire}
 	s.ctx, s.cancel = context.WithCancel(d.ctx)
@@ -446,6 +451,19 @@ func (d *Daemon) saveMemory(clean bool) {
 	if clean {
 		m.Manual = false
 	}
+	d.writeMemory(m)
+}
+
+// forgetRemembered takes an address out of what the next start would accept,
+// while protection is off and no engine holds the approvals.
+func (d *Daemon) forgetRemembered(r policy.Rules, ip netip.Addr) {
+	if m := d.loadMemory(); len(m.Approved) > 0 {
+		m.Forget(r, ip)
+		d.writeMemory(m)
+	}
+}
+
+func (d *Daemon) writeMemory(m engine.Memory) {
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return
@@ -819,7 +837,8 @@ func (d *Daemon) usable(s *session, cand policy.Candidate) error {
 	return nil
 }
 
-// learn performs the very first lock, using the address in use right now.
+// learn performs the very first lock, using the address in use right now. It
+// runs only while the user has never accepted an address.
 func (d *Daemon) learn(s *session) {
 	cand, countries, epoch := d.survey(s)
 	if !direct(cand) || s.eng.State() != engine.Learning {

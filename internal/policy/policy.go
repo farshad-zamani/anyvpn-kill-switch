@@ -147,10 +147,21 @@ func (a *Approval) Has(r Rules, ip netip.Addr) bool {
 	return a != nil && a.prefixes[r.Key(ip)]
 }
 
-// Remove takes back the approval of an address.
+// Remove takes back the approval of an address. With the last address gone, its
+// country and provider are no longer accepted either.
 func (a *Approval) Remove(r Rules, ip netip.Addr) {
-	if a != nil {
-		delete(a.prefixes, r.Key(ip))
+	if a == nil || !a.prefixes[r.Key(ip)] {
+		return
+	}
+	delete(a.prefixes, r.Key(ip))
+	a.trim()
+}
+
+// trim drops what an approval without any address would still accept.
+func (a *Approval) trim() {
+	if len(a.prefixes) == 0 {
+		clear(a.countries)
+		clear(a.asns)
 	}
 }
 
@@ -262,5 +273,6 @@ func Import(s Saved) *Approval {
 	for _, n := range s.ASNs {
 		a.asns[n] = true
 	}
+	a.trim() // versions before 1.4.0 kept them after the address was removed
 	return a
 }

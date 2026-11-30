@@ -93,6 +93,30 @@ func goGUI(action C.int, arg *C.wchar_t) {
 	case C.UI_GUARD_PICKED:
 		go mainWindow.pick(text)
 		return
+	case C.UI_NICS_OPENED:
+		adapters.opened()
+		return
+	case C.UI_NICS_CLOSED:
+		adapters.closed()
+		return
+	case C.UI_NIC_ENABLE, C.UI_NIC_DISABLE, C.UI_NIC_PREFER, C.UI_NIC_AUTO:
+		go adapters.act(int(action), text)
+		return
+	case C.UI_NIC_SETTINGS:
+		go openAdapterSettings()
+		return
+	case C.UI_NIC_HIDE, C.UI_NIC_UNHIDE:
+		adapters.hide(strings.Fields(text), action == C.UI_NIC_HIDE)
+		return
+	case C.UI_NIC_WATCH: // ticked, flags of the row, id, name
+		if f := strings.SplitN(text, "\t", 4); len(f) == 4 {
+			flags, _ := strconv.Atoi(f[1])
+			adapters.setWatched(f[2], f[3], flags, f[0] == "1")
+		}
+		return
+	case C.UI_NIC_SHOW_HIDDEN:
+		adapters.setShowHidden(text == "1")
+		return
 	}
 	// never block the window's thread: the work updates the window itself
 	go mainWindow.do(int(action), text)

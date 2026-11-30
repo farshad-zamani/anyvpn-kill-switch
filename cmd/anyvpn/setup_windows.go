@@ -9,6 +9,7 @@ import "C"
 // installer reads the exit code.
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -93,7 +94,7 @@ func importSettings(dir string, copies []string) {
 			continue
 		}
 		os.WriteFile(filepath.Join(dir, "anyvpn.ini"), ini, 0o644)
-		for _, name := range []string{"anyvpn-history.json", memoryFile} {
+		for _, name := range []string{"anyvpn-history.json", memoryFile, adaptersFile, choicesFile} {
 			if b, err := os.ReadFile(filepath.Join(from, name)); err == nil {
 				os.WriteFile(filepath.Join(dir, name), b, 0o644)
 			}
@@ -165,5 +166,19 @@ func uninstall() int {
 	if setAutostart("", false) != nil {
 		code = 1
 	}
+	restoreAdapterOrder()
 	return code
+}
+
+// restoreAdapterOrder gives a preferred network adapter its own priority back.
+// A disabled adapter stays disabled: that is a choice made in Windows.
+func restoreAdapterOrder() {
+	m := adapterManager()
+	if m.Preference() == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	m.Automatic(ctx) // if it cannot, uninstalling goes on
+	os.Remove(m.State)
 }

@@ -673,6 +673,9 @@ func (d *Daemon) historyCmd(arg string) (string, error) {
 				d.hist.Remove(addr)
 			}
 			eng.Revoke(addr)
+			if !d.cur.Load().on {
+				d.forgetRemembered(d.cfg.Rules(), addr)
+			}
 		}
 	default:
 		return "", errors.New("use: history allow|block|remove <address or range>")

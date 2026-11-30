@@ -297,6 +297,40 @@ func TestProtectionFromOffToBlockedAndBack(t *testing.T) {
 	w.reaches(d, engine.Armed)
 }
 
+// Turning protection on takes a new address only on the first use ever.
+func TestTurningOnNeverTakesANewAddress(t *testing.T) {
+	w := newWorld(t)
+	d := w.start()
+	w.must(d, "start", "")
+	w.reaches(d, engine.Armed)
+	w.must(d, "stop", "")
+
+	// another address, for example another VPN
+	w.service.set(other)
+	w.must(d, "start", "")
+	w.reaches(d, engine.Blocked)
+	time.Sleep(1500 * time.Millisecond)
+	if w.gate() {
+		t.Fatal("a new address was accepted without the user")
+	}
+	// the accepted one: opens by itself
+	w.service.set(home)
+	w.reaches(d, engine.Armed)
+
+	// removed while protection is off: not accepted any more
+	w.must(d, "stop", "")
+	w.must(d, "history", "remove "+home)
+	w.must(d, "start", "")
+	w.reaches(d, engine.Blocked)
+	time.Sleep(4500 * time.Millisecond)
+	if w.gate() {
+		t.Fatal("a removed address was accepted again")
+	}
+	if v := d.View(); len(v.Rows) != 0 {
+		t.Fatal("listed again", v.Rows)
+	}
+}
+
 func readFile(path string) string {
 	b, _ := os.ReadFile(path)
 	return string(b)

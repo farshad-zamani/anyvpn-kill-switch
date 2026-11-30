@@ -95,13 +95,12 @@ void sys_wait_process(uint32_t pid, uint32_t ms) {
     CloseHandle(p);
 }
 
-/* Opens a web page through Explorer, so that the browser starts with the
-   user's ordinary rights and not with this program's Administrator rights. */
-void sys_open(const wchar_t *url) {
-    if (wcsncmp(url, L"https://", 8) != 0 || wcschr(url, L'"') || wcslen(url) > 1900) return;
+/* Hands something to Explorer, so that what opens it has the user's ordinary
+   rights and not this program's Administrator rights. */
+static void explorer(const wchar_t *what) {
     wchar_t dir[MAX_PATH], cmd[2300];
     if (!GetWindowsDirectoryW(dir, MAX_PATH)) return;
-    _snwprintf(cmd, 2299, L"\"%ls\\explorer.exe\" \"%ls\"", dir, url);
+    _snwprintf(cmd, 2299, L"\"%ls\\explorer.exe\" \"%ls\"", dir, what);
     cmd[2299] = 0;
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -112,6 +111,15 @@ void sys_open(const wchar_t *url) {
         CloseHandle(pi.hProcess);
     }
 }
+
+/* Opens a web page. */
+void sys_open(const wchar_t *url) {
+    if (wcsncmp(url, L"https://", 8) != 0 || wcschr(url, L'"') || wcslen(url) > 1900) return;
+    explorer(url);
+}
+
+/* Opens the adapter page of Windows Settings. */
+void sys_open_adapter_settings(void) { explorer(L"ms-settings:network-advancedsettings"); }
 
 /* The program has no console of its own. For the text panel a new one is
    created; for one line commands the caller's console is borrowed. */

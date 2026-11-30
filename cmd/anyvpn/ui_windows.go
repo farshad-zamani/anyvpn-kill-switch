@@ -276,6 +276,9 @@ func (d *daemon) uiSnapshot() string {
 	case d.trapped.Load():
 		u.Warning = "Your VPN on this PC cannot reconnect while blocked. Allow it with the “VPN program” button."
 	}
+	if on := d.watched.Load(); u.Warning == "" && on != nil && len(*on) > 0 {
+		u.Warning = "Enabled, although you watch it: " + strings.Join(*on, ", ") + ". Disable it under “Network adapters”."
+	}
 	b, err := json.Marshal(u)
 	if err != nil {
 		return "{}"
@@ -324,6 +327,9 @@ func (d *daemon) historyCmd(arg string) (string, error) {
 				d.hist.Remove(addr)
 			}
 			d.eng.Revoke(addr)
+			if d.standby {
+				d.forgetRemembered(addr)
+			}
 		}
 	default:
 		return "", errors.New("use: history allow|block|remove <address or range>")

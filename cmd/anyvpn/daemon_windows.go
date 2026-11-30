@@ -99,7 +99,8 @@ type daemon struct {
 	memMu     sync.Mutex
 	memLast   []byte
 	sites     siteWatch
-	ending    atomic.Bool // Windows is shutting down
+	ending    atomic.Bool              // Windows is shutting down
+	watched   atomic.Pointer[[]string] // watched network adapters that are enabled now
 }
 
 var running *daemon
@@ -192,9 +193,11 @@ func runDaemon(mode startMode) {
 		d.runStandby()
 		return
 	}
-	// after a restart, a crash or an update: reopen only on a remembered address
-	resume := leftover || mode.boot
 	memory := d.loadMemory()
+	// Once the user has accepted an address, a new one is never taken on its own:
+	// protection opens on an accepted address, or after “Approve address”.
+	known := len(memory.Approved) > 0 || len(d.cfg.TrustRanges) > 0 || len(d.cfg.AllowCountry) > 0 || len(d.hist.List()) > 0
+	resume := leftover || mode.boot || known
 	if err := wfErr(C.wf_init(wstr(exe))); err != nil {
 		fatal("The Windows firewall could not be initialised. Check that the Base Filtering Engine service is running and that you are an Administrator.\n" + err.Error())
 	}
@@ -239,6 +242,8 @@ func runDaemon(mode startMode) {
 		// started with Windows: closed from the first moment
 		d.slowPopup.Store(true)
 		d.eng.CloseWhileLearning("started with Windows: waiting for an accepted address")
+	case known:
+		d.eng.CloseWhileLearning("protection turned on: waiting for an accepted address")
 	case len(d.cfg.BlockCountry) > 0 || len(d.cfg.BlockRanges) > 0:
 		// With blocked countries or ranges nothing may pass before the address is known.
 		d.eng.CloseWhileLearning("checking the address before opening the Internet")
@@ -266,11 +271,13 @@ func runDaemon(mode startMode) {
 			trayBalloon("Check your settings", d.warns[0]+" (see: status)", true)
 		}
 		if resume {
-			reason := "the previous session ended without being stopped"
+			reason := "protection turned on"
 			switch {
-			case mode.after != 0 || mode.updated:
+			case mode.updated || mode.after != 0 && leftover:
 				reason = "restarted after an update"
-			case mode.boot && !leftover:
+			case leftover:
+				reason = "the previous session ended without being stopped"
+			case mode.boot:
 				reason = "started with Windows"
 			}
 			if !d.eng.Restore(memory, d.prober.Proxy() != nil, reason+"; waiting for an accepted address") {
@@ -287,6 +294,7 @@ func runDaemon(mode startMode) {
 		go d.saveHistory()
 		go d.guardLoop()
 		go d.siteLoop()
+		go d.watchAdapters()
 		if d.cfg.UpdateCheck {
 			go d.updateLoop()
 		}
@@ -568,7 +576,8 @@ func (d *daemon) usable(cand policy.Candidate) error {
 	return nil
 }
 
-// learn performs the very first lock, using the address in use right now.
+// learn performs the very first lock, using the address in use right now. It
+// runs only while the user has never accepted an address.
 func (d *daemon) learn() {
 	cand, countries, epoch := d.survey()
 	if !direct(cand) || d.eng.State() != engine.Learning {
