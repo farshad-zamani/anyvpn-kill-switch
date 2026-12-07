@@ -670,12 +670,18 @@ func (d *Daemon) probeLoop(s *session) {
 			continue
 		}
 		every := s.interval
+		hurry := false
 		switch st {
 		case engine.Armed:
 			// While the UDP check watches the address every second, full checks may
 			// be rarer, as long as a few still fit into max_unverified.
 			if s.udp.healthy() && 5*s.interval <= s.maxAge {
 				every *= 2
+			}
+			// The last proof is getting old: ask more often, and two services at
+			// once, so that one slow answer does not close the Internet.
+			if hurry = s.eng.Hurry(); hurry {
+				every = min(every, 700*time.Millisecond)
 			}
 		case engine.Paused:
 			every = 700 * time.Millisecond
@@ -701,11 +707,11 @@ func (d *Daemon) probeLoop(s *session) {
 				continue
 			}
 			n := 1
-			if st == engine.Paused {
+			switch {
+			case st == engine.Paused && fresh:
+				n = 3
+			case st == engine.Paused, hurry:
 				n = 2
-				if fresh {
-					n = 3
-				}
 			}
 			for i := 0; i < n && inflight[c].Load() < 6; i++ {
 				svc := s.prober.Next(c)

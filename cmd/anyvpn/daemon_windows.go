@@ -83,13 +83,14 @@ type daemon struct {
 	popupOn  bool
 	tripOn   bool
 
-	opMu    sync.Mutex // serialises survey / approve / settings / stop
-	pend    pending
-	popupUp atomic.Bool
-	beat    atomic.Uint64
-	kick    atomic.Bool
-	logMu   sync.Mutex
-	quit    atomic.Bool
+	opMu       sync.Mutex // serialises survey / approve / settings / stop
+	pend       pending
+	popupUp    atomic.Bool
+	popupAfter atomic.Int64 // Unix nanoseconds: no question before then
+	beat       atomic.Uint64
+	kick       atomic.Bool
+	logMu      sync.Mutex
+	quit       atomic.Bool
 
 	standby   bool        // protection off, waiting in the tray; set before use
 	autostart atomic.Bool // the startup task exists
@@ -413,12 +414,18 @@ func (d *daemon) probeLoop() {
 			continue
 		}
 		every := d.interval
+		hurry := false
 		switch st {
 		case engine.Armed:
 			// While the UDP check watches the address every second, full checks may
 			// be rarer, as long as a few still fit into max_unverified.
 			if d.udp.healthy() && 5*d.interval <= d.maxAge {
 				every *= 2
+			}
+			// The last proof is getting old: ask more often, and two services at
+			// once, so that one slow answer does not close the Internet.
+			if hurry = d.eng.Hurry(); hurry {
+				every = min(every, 700*time.Millisecond)
 			}
 		case engine.Paused:
 			every = 700 * time.Millisecond
@@ -444,11 +451,11 @@ func (d *daemon) probeLoop() {
 				continue
 			}
 			n := 1
-			if st == engine.Paused {
+			switch {
+			case st == engine.Paused && fresh:
+				n = 3
+			case st == engine.Paused, hurry:
 				n = 2
-				if fresh {
-					n = 3
-				}
 			}
 			for i := 0; i < n && inflight[c].Load() < 6; i++ {
 				svc := d.prober.Next(c)
@@ -719,9 +726,13 @@ func (d *daemon) handleEvents() {
 	}
 }
 
-// popup asks to open the panel, but only if the block lasts.
+// popupQuiet is how long the question is not asked again after the user said no.
+const popupQuiet = 10 * time.Minute
+
+// popup asks to open the window, but only if the block lasts, nobody has the
+// window open already, and someone is at the computer to answer.
 func (d *daemon) popup() {
-	if !d.popupOn || !d.popupUp.CompareAndSwap(false, true) {
+	if !d.popupOn || time.Now().UnixNano() < d.popupAfter.Load() || !d.popupUp.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
@@ -731,13 +742,24 @@ func (d *daemon) popup() {
 			wait = time.Minute
 		}
 		time.Sleep(wait)
-		st, closed, _ := d.eng.Summary()
-		if !closed || st == engine.Paused || d.quit.Load() {
+		blocked := func() bool {
+			st, closed, _ := d.eng.Summary()
+			return closed && st != engine.Paused && !d.quit.Load()
+		}
+		// A question that waited for hours would be out of date: wait for the person.
+		for blocked() && userAway() && !windowOpen(false) {
+			time.Sleep(time.Second)
+		}
+		if !blocked() || windowOpen(true) { // the window shows it already
 			return
 		}
 		text := "The Internet is blocked.\n\n" + d.eng.Snapshot().Reason + "\n\nOpen the window?"
-		if msgBox(text, appName+" warning", true) {
+		stale := func() bool { return !blocked() || windowOpen(false) }
+		switch {
+		case askUntil(text, appName+" warning", stale):
 			d.openWindow()
+		case !stale(): // the user said no
+			d.popupAfter.Store(time.Now().Add(popupQuiet).UnixNano())
 		}
 	}()
 }

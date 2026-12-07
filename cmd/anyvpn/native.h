@@ -44,6 +44,9 @@ int      sys_pipe_call(const char *req, int reqLen, char *resp, int cap);
 uint32_t sys_spawn(wchar_t *cmdline, int newConsole);
 void     sys_console_init(void);
 int      sys_msgbox(const wchar_t *text, const wchar_t *title, int yesNo);
+uint32_t sys_thread_id(void);
+void     sys_msgbox_dismiss(uint32_t thread);
+int      sys_user_away(uint32_t idleMs);
 void     sys_wait_process(uint32_t pid, uint32_t ms);
 void     sys_open(const wchar_t *url);
 void     sys_open_adapter_settings(void);
@@ -72,7 +75,7 @@ void tray_balloon(const wchar_t *title, const wchar_t *text, int warning);
 void tray_quit(void);
 
 /* gui_windows.c : the window. Every gui_ function may be called from any thread. */
-enum { UI_READY = 1, UI_APPROVE, UI_BLOCK, UI_CHECK, UI_POWER, UI_FOLLOW, UI_ADD_COUNTRY, UI_DEL_COUNTRY,
+enum { UI_READY = 1, UI_APPROVE, UI_BLOCK, UI_CHECK, UI_POWER, UI_ADD_COUNTRY, UI_DEL_COUNTRY,
        UI_ROW_ALLOW, UI_ROW_BLOCK, UI_ROW_REMOVE, UI_ADD_RANGE, UI_PROGRAMS, UI_UPDATE, UI_CHECK_UPDATE,
        UI_SITE, UI_CONTACT, UI_ADD_ALWAYS, UI_DEL_ALWAYS, UI_ADD_GUARD, UI_DEL_GUARD, UI_GUARD_PICKED,
        UI_AUTOSTART, UI_RANGE_FROM_ROWS, UI_ADD_SITE, UI_DEL_SITE,
@@ -85,12 +88,12 @@ enum { UI_ASK_TELL = 0, UI_ASK_CAREFUL, UI_ASK_AGREE, UI_ASK_CHOOSE };
 enum { UI_LIST_COUNTRIES = 1, UI_LIST_BLOCKED, UI_LIST_ROWS, UI_LIST_ALWAYS, UI_LIST_GUARD, UI_LIST_SITES };
 enum { UI_AT_VPN = 0, UI_AT_GUARD = 1 }; /* where a menu opens */
 int  gui_focus_existing(void);
+int  gui_window_open(int flash);
 void gui_run(const wchar_t *version);
 void gui_text(int field, const wchar_t *text);
 void gui_color(int color);
 void gui_list(int list, const wchar_t *lines);
 void gui_enable(int running, int canApprove, int protecting);
-void gui_follow(int index);
 void gui_autostart(int on);
 void gui_range(const wchar_t *range, const wchar_t *hint);
 int  gui_ask(const wchar_t *text, int kind);

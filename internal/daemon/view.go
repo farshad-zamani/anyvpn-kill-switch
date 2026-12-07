@@ -13,6 +13,7 @@ import (
 	"anyvpn/internal/engine"
 	"anyvpn/internal/geo"
 	"anyvpn/internal/history"
+	"anyvpn/internal/policy"
 )
 
 // Colours of the header.
@@ -250,6 +251,13 @@ func (d *Daemon) View() View {
 	}
 	if snap.IPv6Held {
 		u.Info = append(u.Info, "IPv6 blocked until its accepted address is back")
+	}
+	// the follow setting is no longer in the window: say when it accepts more
+	switch cfg.Follow {
+	case policy.FollowCountry:
+		u.Info = append(u.Info, "Also accepts: same country (follow)")
+	case policy.FollowNetwork:
+		u.Info = append(u.Info, "Also accepts: same country + provider (follow)")
 	}
 	if len(cfg.Sites) > 0 {
 		u.Info = append(u.Info, fmt.Sprintf("Protected sites: %d, %s", len(cfg.Sites), d.sitesState()))

@@ -154,6 +154,36 @@ int sys_msgbox(const wchar_t *text, const wchar_t *title, int yesNo) {
     return MessageBoxW(NULL, text, title, f) == IDYES;
 }
 
+uint32_t sys_thread_id(void) { return GetCurrentThreadId(); }
+
+static BOOL CALLBACK dismiss_box(HWND h, LPARAM unused) {
+    (void)unused;
+    wchar_t cls[16] = L"";
+    if (!GetClassNameW(h, cls, 16) || wcscmp(cls, L"#32770") != 0) return TRUE; /* not a message box */
+    int id = GetDlgItem(h, IDNO) ? IDNO : IDOK;
+    PostMessageW(h, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), (LPARAM)GetDlgItem(h, id));
+    return TRUE;
+}
+
+/* Answers the message box that the given thread shows with No (or OK). */
+void sys_msgbox_dismiss(uint32_t thread) { EnumThreadWindows(thread, dismiss_box, 0); }
+
+/* 1 if nobody seems to be at the computer: no key or mouse input for idleMs, or
+   the input goes to another desktop than the user's, as while the computer is
+   locked or the screen saver runs. */
+int sys_user_away(uint32_t idleMs) {
+    LASTINPUTINFO li;
+    li.cbSize = sizeof li;
+    if (GetLastInputInfo(&li) && GetTickCount() - li.dwTime >= idleMs) return 1;
+    HDESK d = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!d) return GetLastError() == ERROR_ACCESS_DENIED; /* the locked screen belongs to the system */
+    wchar_t name[64] = L"";
+    DWORD n = 0;
+    int away = GetUserObjectInformationW(d, UOI_NAME, name, sizeof name, &n) && _wcsicmp(name, L"Default") != 0;
+    CloseDesktop(d);
+    return away;
+}
+
 static int image_path(DWORD pid, wchar_t *out, DWORD cap) {
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!p) return 0;

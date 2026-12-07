@@ -331,10 +331,6 @@ func (w *window) render(u uiState, running bool) {
 	if running && w.changed("autostart", fmt.Sprint(u.Autostart)) {
 		C.gui_autostart(b2i(u.Autostart))
 	}
-	follow := slices.Index([]string{"ip", "country", "network"}, u.Follow)
-	if w.changed("follow", strconv.Itoa(follow)) {
-		C.gui_follow(C.int(follow))
-	}
 
 	countries := func(key string, list C.int, codes []string) {
 		var items []string
@@ -414,8 +410,7 @@ func (w *window) do(action int, arg string) {
 		return
 	}
 	if !w.action.TryLock() {
-		w.forget("follow") // a choice that is not carried out must not stay shown
-		w.forget("autostart")
+		w.forget("autostart") // a choice that is not carried out must not stay shown
 		return
 	}
 	defer w.action.Unlock()
@@ -437,11 +432,6 @@ func (w *window) do(action int, arg string) {
 		w.forget("t" + strconv.Itoa(C.UI_INFO))
 	case C.UI_POWER:
 		w.power(state, running)
-	case C.UI_FOLLOW:
-		if i, err := strconv.Atoi(arg); err == nil && i >= 0 && i < 3 {
-			w.command("follow", []string{"ip", "country", "network"}[i])
-			w.forget("follow")
-		}
 	case C.UI_ADD_COUNTRY:
 		code := codeOf(arg)
 		text := "Block " + geo.CountryName(code) + "?\n\nWhenever your address is in this country there will be no Internet."

@@ -96,6 +96,9 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     case WM_BALLOON: {
         NOTIFYICONDATAW b = nid;
         b.uFlags = NIF_INFO;
+        /* an earlier message still on screen or waiting is out of date: take it away */
+        b.szInfo[0] = b.szInfoTitle[0] = 0;
+        Shell_NotifyIconW(NIM_MODIFY, &b);
         EnterCriticalSection(&cs);
         wcsncpy(b.szInfoTitle, balTitle, 63);
         wcsncpy(b.szInfo, balText, 255);

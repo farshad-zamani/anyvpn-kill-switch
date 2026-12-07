@@ -423,6 +423,32 @@ func TestUnverifiableCloses(t *testing.T) {
 	r.expect(t, Armed)
 }
 
+func TestHurryBeforeTheProofIsTooOld(t *testing.T) {
+	r := newRig()
+	if r.e.Hurry() {
+		t.Fatal("nothing to hurry for while learning")
+	}
+	r.lock(t, policy.Candidate{policy.IPv4: {ipA}, policy.UDP: {ipA}})
+	r.wait(4 * time.Second)
+	if r.e.Hurry() {
+		t.Fatal("a recent proof needs no hurry")
+	}
+	r.see(policy.UDP, ipA) // UDP answers do not prove the HTTPS address
+	r.wait(2 * time.Second)
+	if !r.e.Hurry() {
+		t.Fatal("half of max_unverified has passed without proof")
+	}
+	r.see(policy.IPv4, ipA)
+	if r.e.Hurry() {
+		t.Fatal("a fresh proof ends the hurry")
+	}
+	r.wait(11 * time.Second)
+	r.expect(t, Paused)
+	if r.e.Hurry() {
+		t.Fatal("paused: the paused schedule applies, not the hurry")
+	}
+}
+
 func TestUDPChannel(t *testing.T) {
 	r := newRig()
 	r.lock(t, policy.Candidate{policy.IPv4: {ipA}, policy.UDP: {ipA}})

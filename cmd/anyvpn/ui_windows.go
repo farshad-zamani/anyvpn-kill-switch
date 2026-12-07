@@ -70,6 +70,18 @@ type uiState struct {
 
 const maxRows = 120 // the answer must fit into one pipe message
 
+// followText tells about the follow setting of anyvpn.ini, which is no longer
+// in the window, when it accepts more than the accepted addresses themselves.
+func followText(follow string) string {
+	switch follow {
+	case "country":
+		return "Also accepts: same country (follow)"
+	case "network":
+		return "Also accepts: same country + provider (follow)"
+	}
+	return ""
+}
+
 func providerName(org string, asn uint32) string {
 	switch {
 	case org != "":
@@ -249,6 +261,9 @@ func (d *daemon) uiSnapshot() string {
 	}
 	if s.IPv6Held {
 		info = append(info, "IPv6 blocked until its accepted address is back")
+	}
+	if f := followText(string(cfg.Follow)); f != "" {
+		info = append(info, f)
 	}
 	if len(cfg.Guard) > 0 {
 		state := "no Internet"

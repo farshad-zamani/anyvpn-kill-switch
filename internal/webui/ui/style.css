@@ -90,7 +90,6 @@ header button:hover:not(:disabled) { border-color: #fff; }
 }
 
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
-.follow { margin-left: auto; display: flex; gap: 6px; align-items: center; }
 
 main { display: grid; grid-template-columns: 250px minmax(0, 1fr) 270px; gap: 12px; align-items: stretch; }
 .column { display: flex; flex-direction: column; gap: 12px; }
@@ -181,6 +180,5 @@ menu { display: flex; justify-content: flex-end; gap: 8px; margin: 16px 0 0; pad
   main { grid-template-columns: minmax(0, 1fr); }
   .row select, .row input { flex-basis: 12em; }
   #add-range { flex-wrap: wrap; }
-  .follow { margin-left: 0; }
   .row:has(label[for="range-size"]) { flex-wrap: wrap; }
 }

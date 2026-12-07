@@ -26,7 +26,6 @@ extern void goGUI(int action, wchar_t *arg);
 #define WM_G_COLOR     (WM_APP + 21)
 #define WM_G_LIST      (WM_APP + 22)
 #define WM_G_ENABLE    (WM_APP + 23)
-#define WM_G_FOLLOW    (WM_APP + 24)
 #define WM_G_ASK       (WM_APP + 25)
 #define WM_G_MENU      (WM_APP + 26)
 #define WM_G_CLOSE     (WM_APP + 27)
@@ -44,7 +43,7 @@ extern void goGUI(int action, wchar_t *arg);
 #define NIC_MAX 128
 
 enum {
-    ID_APPROVE = 101, ID_BLOCK, ID_CHECK, ID_PROGRAMS, ID_FOLLOW, ID_POWER, ID_UPDATE,
+    ID_APPROVE = 101, ID_BLOCK, ID_CHECK, ID_PROGRAMS, ID_POWER, ID_UPDATE,
     ID_BLOCKED, ID_COUNTRY, ID_ADD_COUNTRY, ID_DEL_COUNTRY,
     ID_ALWAYS, ID_ALWAYS_COUNTRY, ID_ADD_ALWAYS, ID_DEL_ALWAYS,
     ID_ROWS, ID_ROW_ALLOW, ID_ROW_BLOCK, ID_ROW_REMOVE, ID_RANGE_SIZE, ID_RANGE, ID_ADD_RANGE, ID_RANGE_HINT,
@@ -126,12 +125,7 @@ static void create_controls(const wchar_t *version) {
     button(L"Block now", 154, 96, 100, 30, ID_BLOCK);
     button(L"Check now", 260, 96, 100, 30, ID_CHECK);
     button(L"VPN program \x25BE", 366, 96, 120, 30, ID_PROGRAMS);
-    label(L"Accept:", 500, 103, 50, 18, 0, font);
-    make(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, 0, 550, 99, 180, 200, ID_FOLLOW, font);
-    SendMessageW(item(ID_FOLLOW), CB_ADDSTRING, 0, (LPARAM)L"Only this address");
-    SendMessageW(item(ID_FOLLOW), CB_ADDSTRING, 0, (LPARAM)L"Same country");
-    SendMessageW(item(ID_FOLLOW), CB_ADDSTRING, 0, (LPARAM)L"Same country + provider");
-    button(L"Network adapters\x2026", 750, 96, 150, 30, ID_NICS);
+    button(L"Network adapters\x2026", 498, 96, 150, 30, ID_NICS);
     button(L"Turn off", WIN_W - 130, 96, 114, 30, ID_POWER);
 
     /* countries */
@@ -205,7 +199,6 @@ static void enable_controls(void) {
     EnableWindow(item(ID_BLOCK), protecting);
     EnableWindow(item(ID_CHECK), protecting);
     EnableWindow(item(ID_PROGRAMS), running);
-    EnableWindow(item(ID_FOLLOW), running);
     EnableWindow(item(ID_COUNTRY), running);
     EnableWindow(item(ID_ADD_COUNTRY), running);
     EnableWindow(item(ID_DEL_COUNTRY), running && blockedSelected);
@@ -742,12 +735,6 @@ static void command(int id, int code) {
     case ID_AUTOSTART:
         emit(UI_AUTOSTART, SendMessageW(item(ID_AUTOSTART), BM_GETCHECK, 0, 0) == BST_CHECKED ? L"off" : L"on");
         break;
-    case ID_FOLLOW:
-        if (code == CBN_SELCHANGE) {
-            _snwprintf(text, 8, L"%d", (int)SendMessageW(item(ID_FOLLOW), CB_GETCURSEL, 0, 0));
-            emit(UI_FOLLOW, text);
-        }
-        break;
     case ID_RANGE_SIZE:
         if (code == CBN_SELCHANGE) range_from_rows();
         break;
@@ -915,10 +902,6 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         canApprove = (int)l;
         enable_controls();
         return 0;
-    case WM_G_FOLLOW:
-        if (!SendMessageW(item(ID_FOLLOW), CB_GETDROPPEDSTATE, 0, 0))
-            SendMessageW(item(ID_FOLLOW), CB_SETCURSEL, w, 0);
-        return 0;
     case WM_G_AUTOSTART:
         SendMessageW(item(ID_AUTOSTART), BM_SETCHECK, w ? BST_CHECKED : BST_UNCHECKED, 0);
         return 0;
@@ -973,6 +956,22 @@ int gui_focus_existing(void) {
     if (!other) return 0;
     if (IsIconic(other)) ShowWindow(other, SW_RESTORE);
     SetForegroundWindow(other);
+    return 1;
+}
+
+/* 1 if the window is open, in any process. With flash its task bar button
+   flashes, unless the window is in front already. */
+int gui_window_open(int flash) {
+    HWND w = FindWindowW(CLASS_NAME, NULL);
+    if (!w) return 0;
+    if (flash && GetForegroundWindow() != w) {
+        FLASHWINFO f;
+        memset(&f, 0, sizeof f);
+        f.cbSize = sizeof f;
+        f.hwnd = w;
+        f.dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG;
+        FlashWindowEx(&f);
+    }
     return 1;
 }
 
@@ -1049,7 +1048,6 @@ void gui_list(int list, const wchar_t *lines) { post(WM_G_LIST, list, (LPARAM)li
 void gui_enable(int isRunning, int approvable, int isProtecting) {
     post(WM_G_ENABLE, (isRunning ? 1 : 0) | (isProtecting ? 2 : 0), approvable);
 }
-void gui_follow(int index) { post(WM_G_FOLLOW, index, 0); }
 void gui_autostart(int on) { post(WM_G_AUTOSTART, on, 0); }
 void gui_range(const wchar_t *range, const wchar_t *hint) { post(WM_G_RANGE, (WPARAM)range, (LPARAM)hint); }
 int  gui_ask(const wchar_t *text, int kind) { return (int)post(WM_G_ASK, kind, (LPARAM)text); }

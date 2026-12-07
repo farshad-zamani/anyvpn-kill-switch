@@ -777,6 +777,27 @@ func (e *Engine) tryResume() {
 	e.emit(Event{EvResumed, text})
 }
 
+// Hurry reports whether, with the Internet open, an accepted address has gone
+// unconfirmed for half of max_unverified. Checks should then be made more often
+// and several at once: on a slow connection one late or lost answer must not be
+// enough to close the Internet.
+func (e *Engine) Hurry() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state != Armed {
+		return false
+	}
+	for c := range e.approved {
+		if c == policy.UDP || (c == policy.IPv6 && e.v6held) {
+			continue
+		}
+		if e.now().Sub(e.lastOK[c]) > e.opt.MaxUnverified/2 {
+			return true
+		}
+	}
+	return false
+}
+
 // Tick enforces freshness: no recent proof of the address means no Internet.
 func (e *Engine) Tick() {
 	e.mu.Lock()

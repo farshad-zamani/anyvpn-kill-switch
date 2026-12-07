@@ -69,8 +69,8 @@ blocked. [A new address is never accepted on its own](#which-addresses-are-accep
   adapters on or off, hide the unused ones and be warned while a chosen one is
   not disabled (Windows).
 - **[Protect from system start](#protect-from-system-start).**
-- **Rotating VPN addresses.** Accept only the exact address, any address in the
-  same country, or the same country *and* network provider.
+- **Rotating VPN addresses.** Make a range from the addresses you accepted, or
+  always allow the country of your VPN.
 - **Fast leak detection**, also of changes your computer cannot see (tripwire
   connections and a UDP check), not only periodic IP checks.
 - **Fails closed.** If the program crashes or is killed, the Internet stays
@@ -100,6 +100,25 @@ blocked. [A new address is never accepted on its own](#which-addresses-are-accep
 The icon in the tray, the title bar and the task bar shows the state at a glance.
 
 ![Tray icon states: green protected, red blocked, yellow checking, grey off](docs/tray-icon-states.png)
+
+## What's new in 1.4.1
+
+- **Quiet notifications** (Windows): of several messages in a row only the
+  newest is shown, and the one before it is taken off the screen. While you are
+  away or the computer is locked nothing is shown; when you return you get only
+  the latest message, not every one that came up meanwhile.
+- **No question while the window is open** (Windows): "The Internet is blocked.
+  Open the window?" is not asked then; the task bar button flashes instead. A
+  question whose reason has passed closes by itself, and after **No** it is not
+  asked again for 10 minutes.
+- **Fewer needless pauses:** when the last confirmation of your address is
+  getting old, the program checks more often and asks two services at once, so
+  that one slow answer on a slow VPN or phone connection no longer closes the
+  Internet for a few seconds. All three systems.
+- The **Accept** list (only this address / same country / same country +
+  provider) is gone from the window: **Always allow these countries** and ranges
+  made from your accepted addresses do the same, visibly. A `follow` setting you
+  made before keeps working and is shown in the window.
 
 ## What's new in 1.4.0
 
@@ -199,7 +218,6 @@ Windows: open the text panel (tray menu) and type `test`. Linux and macOS:
 | Block now | Cut the Internet until you approve |
 | VPN program (Windows) | Choose programs that stay online while blocked |
 | VPN servers (Linux, macOS) | Servers that stay reachable while blocked |
-| Accept | Only this address / same country / same country + provider |
 | Network adapters (Windows) | Enable, disable or prefer a network connection |
 | No Internet from these countries | Add or remove blocked countries |
 | Always allow these countries | Addresses there need no approval |
@@ -251,8 +269,8 @@ blocks until it is accepted. To join a Wi-Fi network, use Windows itself
 
 - the address in use **the very first time** protection is turned on;
 - an address you accept with **Approve address**;
-- addresses covered by your own choices: **Accept** (same country or provider),
-  ranges and countries you always allow.
+- addresses covered by your own choices: ranges and countries you always allow
+  (and the `follow` setting, if you set it).
 
 Nothing else opens the Internet. Turning protection on again, or starting the
 computer, waits for one of these; with another address (another VPN location,
@@ -384,7 +402,7 @@ Good to know:
 | Tripwire | Changes *upstream* that your system never sees: connections kept open break when the exit changes | A reset is seen as it arrives |
 | Silence | The path stops answering altogether | 3 seconds |
 | UDP check (STUN) | A new exit address; UDP leaving through a different address than TCP | Every second, one round trip |
-| Full check (HTTPS) | The authoritative address and country | Every 2 to 4 seconds |
+| Full check (HTTPS) | The authoritative address and country | Every 2 to 4 seconds; more often, two at once, when the last answer is getting old |
 
 When a detector is only suspicious, the Internet is closed first, the address is
 verified, and it reopens if nothing changed. In testing on a connection with
@@ -469,7 +487,7 @@ system/com.cloudtart.anyvpn`).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `follow` | `ip` | `ip`, `country`, `network` |
+| `follow` | `ip` | `ip`; `country` (any address in the same country) or `network` (same country and provider network); not in the window |
 | `ipv4_prefix` | `32` | How much of an IPv4 address must match |
 | `block_country` | none | Countries that never get Internet |
 | `allow_country` | none | Countries that are always accepted |
@@ -527,7 +545,7 @@ On a metered connection, `tripwire_beat = 3000`, `interval = 5` and
   not. On Windows do not allow a proxy program, or the browser leaks through it.
 - Some networks send UDP through a pool of changing addresses. If the program
   blocks with a changed `udp` address while the TCP address stayed the same,
-  accept the same country and provider, or set `udp_check = false`.
+  always allow a range of those addresses, or set `udp_check = false`.
 - **Windows:** VPNs that work inside the kernel (the official WireGuard client,
   OpenVPN with Data Channel Offload, the built-in Windows VPN) cannot be allowed
   as a VPN program; turn protection off, reconnect, and turn it on again. Between
@@ -572,8 +590,9 @@ One entry covers all subdomains.
 ### Why is my new VPN server or location blocked?
 
 Because you have not accepted that address yet. Press **Approve address** (Linux
-and macOS also: `sudo anyvpn approve`). To accept every server of your provider
-in that country, set **Accept** to **Same country + provider**.
+and macOS also: `sudo anyvpn approve`). To accept the other servers of your
+provider too, select their rows under **Accepted addresses** and press **Always
+allow this range**, or add the country under **Always allow these countries**.
 
 ### Will it reconnect by itself?
 

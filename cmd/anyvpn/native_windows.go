@@ -20,10 +20,12 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"anyvpn/internal/config"
 	"anyvpn/internal/detect"
+	"anyvpn/internal/notice"
 )
 
 func wstr(s string) *C.wchar_t {
@@ -601,12 +603,31 @@ func dnsServers() []netip.Addr {
 	return out
 }
 
+// awayAfter is how long without keyboard or mouse input counts as nobody at the
+// computer.
+const awayAfter = time.Minute
+
+// userAway reports whether nobody seems to be at the computer: it is locked, or
+// has had no input for awayAfter.
+func userAway() bool { return C.sys_user_away(C.uint32_t(awayAfter.Milliseconds())) != 0 }
+
+// notices hands Windows one notification at a time: of several in a row only
+// the newest, and none while nobody is at the computer, so that a returning user
+// does not get every message that came up meanwhile, one after another.
+var notices = &notice.Queue{
+	Settle:  700 * time.Millisecond,
+	Present: func() bool { return !userAway() },
+	Show: func(m notice.Message) {
+		w := C.int(0)
+		if m.Warning {
+			w = 1
+		}
+		C.tray_balloon(wstr(m.Title), wstr(m.Text), w)
+	},
+}
+
 func trayBalloon(title, text string, warn bool) {
-	w := C.int(0)
-	if warn {
-		w = 1
-	}
-	C.tray_balloon(wstr(title), wstr(text), w)
+	notices.Post(notice.Message{Title: title, Text: text, Warning: warn})
 }
 
 func msgBox(text, title string, yesNo bool) bool {
@@ -615,6 +636,43 @@ func msgBox(text, title string, yesNo bool) bool {
 		y = 1
 	}
 	return C.sys_msgbox(wstr(text), wstr(title), y) != 0
+}
+
+// askUntil asks a yes/no question that goes away by itself, as No, once stale
+// reports true: a question about a block that has ended must not wait on the
+// screen for the user.
+func askUntil(text, title string, stale func() bool) bool {
+	runtime.LockOSThread() // the box belongs to this thread
+	defer runtime.UnlockOSThread()
+	thread := C.sys_thread_id()
+	done := make(chan struct{})
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				if stale() {
+					C.sys_msgbox_dismiss(thread)
+				}
+			}
+		}
+	}()
+	yes := msgBox(text, title, true)
+	close(done)
+	return yes
+}
+
+// windowOpen reports whether the window of the program is open. With flash its
+// task bar button flashes, unless it is in front already.
+func windowOpen(flash bool) bool {
+	f := C.int(0)
+	if flash {
+		f = 1
+	}
+	return C.gui_window_open(f) != 0
 }
 
 func spawn(cmdline string, newConsole bool) error {

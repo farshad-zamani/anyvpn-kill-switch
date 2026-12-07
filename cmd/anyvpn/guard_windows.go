@@ -263,21 +263,22 @@ func (d *daemon) tellGuarded(path string) {
 // explain tells the user why something is blocked and offers the way out.
 func (d *daemon) explain(title, text string) {
 	trayBalloon(title, "It works only while AnyVPN Kill Switch is on and shows Protected.", true)
-	if !d.asking.CompareAndSwap(false, true) {
-		return // one question at a time
+	// The window shows it already; nobody at the computer could answer.
+	if windowOpen(true) || userAway() || !d.asking.CompareAndSwap(false, true) {
+		return // and one question at a time
 	}
 	go func() {
 		defer d.asking.Store(false)
 		text += "\n\n"
 		if d.standby {
-			if msgBox(text+"Turn protection on now?", appName, true) {
+			if askUntil(text+"Turn protection on now?", appName, func() bool { return windowOpen(false) }) {
 				if r := d.handle(request{Cmd: "start"}); !r.OK {
 					msgBox(r.Text, appName, false)
 				}
 			}
 			return
 		}
-		if msgBox(text+"Open AnyVPN Kill Switch?", appName, true) {
+		if askUntil(text+"Open AnyVPN Kill Switch?", appName, func() bool { return d.guardedOnline() || windowOpen(false) }) {
 			d.openWindow()
 		}
 	}()

@@ -192,7 +192,6 @@ function draw(s) {
   $('#power').textContent = s.standby ? 'Turn protection on' : 'Turn off';
   $('#approve').disabled = !s.approve;
   for (const id of ['#block', '#check', '#test']) $(id).disabled = s.standby;
-  if (document.activeElement !== $('#follow')) $('#follow').value = s.follow;
   $('#autostart').checked = s.autostart;
 
   fillList('#blocked', s.blocked, countryName, (cc) => run('country', 'unblock ' + cc));
@@ -250,7 +249,6 @@ function wire() {
       toast((await run('stop')).text);
     }
   }));
-  $('#follow').addEventListener('change', (e) => act(() => run('follow', e.target.value)));
   $('#autostart').addEventListener('change', (e) => act(() => run('autostart', e.target.checked ? 'on' : 'off')));
 
   for (const [id, verb] of [['#add-blocked', 'block'], ['#add-always', 'allow']]) {
