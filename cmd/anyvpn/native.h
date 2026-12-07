@@ -27,6 +27,7 @@ void net_watch_start(void);
 int  net_wait(int ms);
 int  net_fingerprint(char *buf, int cap);
 int  net_best_luids(uint64_t *out, int cap);
+int  net_best_luid(int v6, uint64_t *out);
 int  net_enabled_adapters(char *out, int cap);
 void net_proxy(char *buf, int cap);
 void net_programs(char *buf, int cap);

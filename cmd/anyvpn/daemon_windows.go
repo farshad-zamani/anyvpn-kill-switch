@@ -74,7 +74,7 @@ type daemon struct {
 	hist          *history.Store
 	upd           updater
 	snap          atomic.Pointer[config.Config] // read-only copy of cfg for the window
-	trapped       atomic.Bool                   // the VPN here cannot reconnect while blocked
+	trapped       atomic.Bool                   // the VPN here is not allowed: it cannot reconnect while blocked
 
 	// settings that never change while running, safe to read without opMu
 	interval time.Duration
@@ -128,10 +128,11 @@ func fatal(text string) {
 
 func (d *daemon) options() engine.Options {
 	return engine.Options{
-		Rules:         d.cfg.Rules(),
-		MaxUnverified: d.cfg.MaxUnverified,
-		MaxSilence:    d.cfg.MaxSilence,
-		AutoResume:    d.cfg.AutoResume,
+		Rules:               d.cfg.Rules(),
+		MaxUnverified:       d.cfg.MaxUnverified,
+		MaxUnverifiedTunnel: d.cfg.MaxUnverifiedTunnel,
+		MaxSilence:          d.cfg.MaxSilence,
+		AutoResume:          d.cfg.AutoResume,
 	}
 }
 
@@ -619,7 +620,7 @@ func (d *daemon) tickLoop() {
 			}
 		}
 		if n%50 == 1 {
-			d.trapped.Store(!d.fw.CanVerifyClosed())
+			d.trapped.Store(d.fw.VPNNotAllowed())
 		}
 		if n%5 != 0 {
 			continue

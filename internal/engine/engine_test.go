@@ -12,11 +12,15 @@ import (
 
 type fakeFW struct {
 	open, v6, moved bool
-	trapped         bool // checks cannot get through while closed
+	trapped         bool   // checks cannot get through while closed
+	tunnel          string // the VPN tunnel here that carries the Internet
+	tunnelAsks      int
 	kills, captures int
 	opens, closes   int
 	openErr         error
 }
+
+func (f *fakeFW) Tunnel(bool) string { f.tunnelAsks++; return f.tunnel }
 
 func (f *fakeFW) Capture()              { f.captures++ }
 func (f *fakeFW) InterfacesMoved() bool { return f.moved }
@@ -64,10 +68,11 @@ type rig struct {
 
 func defaults() Options {
 	return Options{
-		Rules:         policy.Rules{Follow: policy.FollowIP, PrefixBits: 32},
-		MaxUnverified: 10 * time.Second,
-		MaxSilence:    3 * time.Second,
-		AutoResume:    true,
+		Rules:               policy.Rules{Follow: policy.FollowIP, PrefixBits: 32},
+		MaxUnverified:       10 * time.Second,
+		MaxUnverifiedTunnel: time.Minute,
+		MaxSilence:          3 * time.Second,
+		AutoResume:          true,
 	}
 }
 
@@ -421,6 +426,122 @@ func TestUnverifiableCloses(t *testing.T) {
 	r.expect(t, Paused)
 	r.see(policy.IPv4, ipA)
 	r.expect(t, Armed)
+}
+
+func hasNote(r *rig, part string) bool {
+	for _, ev := range r.events {
+		if ev.Kind == EvNote && strings.Contains(ev.Text, part) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSilentTunnelIsAnOutageNotALeak(t *testing.T) {
+	r := newRig()
+	r.fw.tunnel = "tun1"
+	r.lock(t, one(ipA))
+	for range 50 {
+		r.wait(time.Second)
+	}
+	r.expect(t, Armed) // 50 s without an answer, but everything still enters the tunnel
+	if !hasNote(r, "staying open") {
+		t.Fatal("the longer wait is not written to the log")
+	}
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Armed)
+	if !hasNote(r, "confirmed again after 50s") {
+		t.Fatalf("the end of the wait is not written to the log: %v", r.events)
+	}
+	for range 61 {
+		r.wait(time.Second)
+	}
+	r.expect(t, Paused) // max_unverified_tunnel still ends it
+	r.see(policy.IPv4, ipA)
+	r.expect(t, Armed)
+}
+
+func TestTunnelPatienceNeverHidesAWrongAddress(t *testing.T) {
+	r := newRig(noResume)
+	r.fw.tunnel = "tun1"
+	r.lock(t, one(ipA))
+	r.wait(30 * time.Second)
+	r.expect(t, Armed)
+	r.see(policy.IPv4, ipB)
+	r.expect(t, Blocked)
+}
+
+func TestTunnelPatienceNeedsTheSameTunnel(t *testing.T) {
+	for _, now := range []string{"", "tun2"} {
+		r := newRig()
+		r.fw.tunnel = "tun1"
+		r.lock(t, one(ipA))
+		r.wait(5 * time.Second)
+		r.fw.tunnel = now // routes moved: to the physical adapter, or another tunnel
+		r.wait(6 * time.Second)
+		r.expect(t, Paused)
+	}
+
+	// The address was confirmed outside a tunnel: a tunnel showing up later is
+	// no reason to wait longer.
+	r := newRig()
+	r.lock(t, one(ipA))
+	r.fw.tunnel = "tun1"
+	r.wait(11 * time.Second)
+	r.expect(t, Paused)
+
+	// Without a tunnel, nothing changes.
+	r = newRig()
+	r.lock(t, one(ipA))
+	r.wait(9 * time.Second)
+	r.expect(t, Armed)
+	r.wait(2 * time.Second)
+	r.expect(t, Paused)
+}
+
+func TestTunnelPatienceCanBeTurnedOff(t *testing.T) {
+	r := newRig(func(o *Options) { o.MaxUnverifiedTunnel = 0 })
+	r.fw.tunnel = "tun1"
+	r.lock(t, one(ipA))
+	r.wait(11 * time.Second)
+	r.expect(t, Paused)
+}
+
+func TestTunnelPatienceAsksTheSystemSparingly(t *testing.T) {
+	r := newRig()
+	r.fw.tunnel = "tun1"
+	r.lock(t, one(ipA))
+	r.wait(11 * time.Second)
+	before := r.fw.tunnelAsks
+	for range 30 {
+		r.t = r.t.Add(100 * time.Millisecond)
+		r.e.Tick()
+	}
+	if n := r.fw.tunnelAsks - before; n > 4 {
+		t.Fatalf("asked %d times in 3 seconds", n)
+	}
+	r.expect(t, Armed)
+}
+
+func TestBrokenConnectionThroughTheSameTunnelIsCheckedOnly(t *testing.T) {
+	r := newRig()
+	r.fw.tunnel = "tun1"
+	r.lock(t, one(ipA))
+	if r.e.Suspect("reset") {
+		t.Fatal("paused although everything still enters the same tunnel")
+	}
+	r.expect(t, Armed)
+	r.see(policy.IPv4, ipA)
+	r.e.Pulse()
+	r.wait(2 * time.Second)
+	r.wait(2 * time.Second) // silence of the fast detectors inside the tunnel
+	r.expect(t, Armed)
+	r.fw.tunnel = ""
+	r.wait(time.Second)
+	if !r.e.Suspect("reset") {
+		t.Fatal("outside the tunnel a broken connection must pause")
+	}
+	r.expect(t, Paused)
 }
 
 func TestHurryBeforeTheProofIsTooOld(t *testing.T) {

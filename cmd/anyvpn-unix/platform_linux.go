@@ -251,6 +251,20 @@ func (p *linux) KillConnections() {
 	}
 }
 
+// Tunnel names the VPN interfaces that carry the Internet, or returns "". PPP
+// does not count: it is just as often the modem link itself.
+func (p *linux) Tunnel(bool) string {
+	now := defaultAdapters()
+	vpn := func(i string) bool {
+		b, _ := os.ReadFile("/sys/class/net/" + i + "/type")
+		return p.tunnel(i) && strings.TrimSpace(string(b)) != "512"
+	}
+	if len(now) == 0 || !all(now, vpn) {
+		return ""
+	}
+	return strings.Join(now, ",")
+}
+
 func (p *linux) CanVerifyClosed() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

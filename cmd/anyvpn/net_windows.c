@@ -74,21 +74,29 @@ int net_enabled_adapters(char *out, int cap) {
     return 0;
 }
 
+/* The adapter through which the Internet is currently reached over IPv4, or
+   with v6 over IPv6. Returns 0 if there is none. */
+int net_best_luid(int v6, uint64_t *out) {
+    SOCKADDR_INET d;
+    memset(&d, 0, sizeof d);
+    if (!v6) { d.Ipv4.sin_family = AF_INET; inet_pton(AF_INET, "1.1.1.1", &d.Ipv4.sin_addr); }
+    else { d.Ipv6.sin6_family = AF_INET6; inet_pton(AF_INET6, "2606:4700:4700::1111", &d.Ipv6.sin6_addr); }
+    DWORD idx = 0;
+    NET_LUID l;
+    if (GetBestInterfaceEx((struct sockaddr *)&d, &idx) != NO_ERROR) return 0;
+    if (ConvertInterfaceIndexToLuid(idx, &l) != NO_ERROR) return 0;
+    *out = l.Value;
+    return 1;
+}
+
 /* Adapters through which the Internet is currently reached (IPv4 and IPv6). */
 int net_best_luids(uint64_t *out, int cap) {
-    const char *targets[2] = {"1.1.1.1", "2606:4700:4700::1111"};
     int n = 0;
-    for (int i = 0; i < 2 && n < cap; i++) {
-        SOCKADDR_INET d;
-        memset(&d, 0, sizeof d);
-        if (i == 0) { d.Ipv4.sin_family = AF_INET; inet_pton(AF_INET, targets[i], &d.Ipv4.sin_addr); }
-        else { d.Ipv6.sin6_family = AF_INET6; inet_pton(AF_INET6, targets[i], &d.Ipv6.sin6_addr); }
-        DWORD idx = 0;
-        NET_LUID l;
-        if (GetBestInterfaceEx((struct sockaddr *)&d, &idx) != NO_ERROR) continue;
-        if (ConvertInterfaceIndexToLuid(idx, &l) != NO_ERROR) continue;
-        if (n && out[0] == l.Value) continue;
-        out[n++] = l.Value;
+    for (int v6 = 0; v6 < 2 && n < cap; v6++) {
+        uint64_t l;
+        if (!net_best_luid(v6, &l)) continue;
+        if (n && out[0] == l) continue;
+        out[n++] = l;
     }
     return n;
 }

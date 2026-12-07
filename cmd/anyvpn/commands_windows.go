@@ -188,9 +188,9 @@ func (d *daemon) status() string {
 	if d.db != nil {
 		fmt.Fprintf(&b, "Geo data : %s, IP to location by DB-IP (db-ip.com)\n", d.db.Date())
 	}
-	if !d.fw.CanVerifyClosed() {
+	if d.fw.VPNNotAllowed() {
 		b.WriteString("WARNING  : the VPN tunnel on this PC cannot reconnect while the Internet is blocked.\n" +
-			"           Allow its program (allow pick). Kernel-mode tunnels cannot be allowed: use 'stop' to reconnect them.\n")
+			"           Allow its program (allow pick).\n")
 	}
 	for _, w := range d.warns {
 		fmt.Fprintf(&b, "WARNING  : %s\n", w)

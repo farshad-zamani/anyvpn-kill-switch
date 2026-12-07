@@ -108,3 +108,4 @@ func (nopFirewall) Open(bool) error       { return nil }
 func (nopFirewall) Close() error          { return nil }
 func (nopFirewall) KillConnections()      {}
 func (nopFirewall) CanVerifyClosed() bool { return true }
+func (nopFirewall) Tunnel(bool) string    { return "" }

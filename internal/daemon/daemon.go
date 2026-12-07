@@ -295,10 +295,11 @@ func (d *Daemon) newProber(cfg *config.Config) *detect.Prober {
 
 func options(c *config.Config) engine.Options {
 	return engine.Options{
-		Rules:         c.Rules(),
-		MaxUnverified: c.MaxUnverified,
-		MaxSilence:    c.MaxSilence,
-		AutoResume:    c.AutoResume,
+		Rules:               c.Rules(),
+		MaxUnverified:       c.MaxUnverified,
+		MaxUnverifiedTunnel: c.MaxUnverifiedTunnel,
+		MaxSilence:          c.MaxSilence,
+		AutoResume:          c.AutoResume,
 	}
 }
 

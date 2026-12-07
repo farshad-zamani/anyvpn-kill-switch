@@ -101,6 +101,21 @@ func (a adapter) tunnel() bool {
 	return !a.hardware && (a.ifType == ifTypePropVirtual || a.ifType == ifTypeTunnel)
 }
 
+// vpnTunnel reports whether a is a VPN tunnel: a tunnel that is not one of
+// Windows' own ways of carrying IPv6 over IPv4, which leave from the real address.
+func (a adapter) vpnTunnel() bool {
+	if !a.tunnel() {
+		return false
+	}
+	low := strings.ToLower(a.name)
+	for _, k := range []string{"teredo", "6to4", "isatap", "ip-https"} {
+		if strings.Contains(low, k) {
+			return false
+		}
+	}
+	return true
+}
+
 // userTunnel reports whether a is a VPN tunnel whose encrypted traffic is sent
 // by an ordinary program, which can be allowed while everything else is locked
 // to the tunnel.
@@ -123,18 +138,22 @@ func bestAdapters() []adapter {
 	n := int(C.net_best_luids(&luids[0], 4))
 	var out []adapter
 	for i := 0; i < n; i++ {
-		a := adapter{luid: uint64(luids[i])}
-		var ifType C.uint32_t
-		var hw C.int
-		a.name = cText(512, func(p *C.char, size C.int) {
-			if C.net_adapter(luids[i], &ifType, &hw, p, size) == 0 {
-				hw = 1 // unknown: never treat it as a tunnel
-			}
-		})
-		a.ifType, a.hardware = uint32(ifType), hw != 0
-		out = append(out, a)
+		out = append(out, adapterOf(uint64(luids[i])))
 	}
 	return out
+}
+
+func adapterOf(luid uint64) adapter {
+	a := adapter{luid: luid}
+	var ifType C.uint32_t
+	var hw C.int
+	a.name = cText(512, func(p *C.char, size C.int) {
+		if C.net_adapter(C.uint64_t(luid), &ifType, &hw, p, size) == 0 {
+			hw = 1 // unknown: never treat it as a tunnel
+		}
+	})
+	a.ifType, a.hardware = uint32(ifType), hw != 0
+	return a
 }
 
 // winFirewall implements engine.Firewall on top of the Windows Filtering Platform.
@@ -205,6 +224,45 @@ func (f *winFirewall) CanVerifyClosed() bool {
 		}
 	}
 	return true
+}
+
+// Tunnel names the VPN tunnel adapters that carry the Internet, or returns "".
+// IPv6 counts only if ipv6 (the gate keeps it closed otherwise) and if it has a
+// route at all.
+func (f *winFirewall) Tunnel(ipv6 bool) string {
+	if f.idle {
+		return ""
+	}
+	var luid C.uint64_t
+	if C.net_best_luid(0, &luid) == 0 || !adapterOf(uint64(luid)).vpnTunnel() {
+		return ""
+	}
+	id := fmt.Sprintf("%x", uint64(luid))
+	if ipv6 && C.net_best_luid(1, &luid) != 0 {
+		if !adapterOf(uint64(luid)).vpnTunnel() {
+			return ""
+		}
+		id += fmt.Sprintf(",%x", uint64(luid))
+	}
+	return id
+}
+
+// VPNNotAllowed reports whether the Internet goes through a VPN tunnel on this
+// PC whose program is not allowed: it then cannot reach its server while the
+// gate is closed. Once its program is allowed, even a tunnel that sends from
+// inside Windows was seen to reconnect while closed.
+func (f *winFirewall) VPNNotAllowed() bool {
+	if f.idle {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, a := range bestAdapters() {
+		if a.vpnTunnel() && f.vpnNotAllowed() != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *winFirewall) Capture() {

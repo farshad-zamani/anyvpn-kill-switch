@@ -335,6 +335,17 @@ func (p *mac) Close() error {
 // connections end with their next packet.
 func (p *mac) KillConnections() { pfctl("-F", "states") }
 
+// Tunnel names the VPN interfaces that carry the Internet, or returns "". PPP
+// does not count: it is just as often the modem link itself.
+func (p *mac) Tunnel(bool) string {
+	now := defaultAdapters()
+	vpn := func(i string) bool { return p.tunnel(i) && !strings.HasPrefix(i, "ppp") }
+	if len(now) == 0 || !all(now, vpn) {
+		return ""
+	}
+	return strings.Join(now, ",")
+}
+
 func (p *mac) CanVerifyClosed() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

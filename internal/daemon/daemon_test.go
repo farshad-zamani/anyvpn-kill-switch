@@ -50,6 +50,7 @@ func (f *fake) Capture()                 {}
 func (f *fake) InterfacesMoved() bool    { return false }
 func (f *fake) KillConnections()         {}
 func (f *fake) CanVerifyClosed() bool    { return true }
+func (f *fake) Tunnel(bool) string       { return "" }
 func (f *fake) Name() string             { return "Test" }
 func (f *fake) SetLockMode(string)       {}
 func (f *fake) LockStatus() string       { return "off: test" }

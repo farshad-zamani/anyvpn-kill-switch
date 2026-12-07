@@ -39,6 +39,11 @@ type Firewall interface {
 	// the gate is closed. They cannot if they travel through a tunnel on this
 	// computer whose own encrypted traffic the closed gate would block.
 	CanVerifyClosed() bool
+	// Tunnel names the VPN tunnel adapters of this computer that carry the
+	// Internet (IPv6 too if ipv6), or returns "" unless every route to the
+	// Internet enters such a tunnel. Traffic sent into a tunnel can only reach
+	// the Internet through the tunnel's server.
+	Tunnel(ipv6 bool) string
 }
 
 // Locator tells where an address is.
@@ -79,8 +84,13 @@ type Observation struct {
 type Options struct {
 	Rules         policy.Rules
 	MaxUnverified time.Duration
-	MaxSilence    time.Duration
-	AutoResume    bool
+	// MaxUnverifiedTunnel replaces MaxUnverified while every route to the
+	// Internet still enters the VPN tunnel on this computer that carried the last
+	// confirmed address. A tunnel that gives no answers then is an outage, not a
+	// leak: only an answer can show a wrong address, and that still blocks at once.
+	MaxUnverifiedTunnel time.Duration
+	MaxSilence          time.Duration
+	AutoResume          bool
 }
 
 type cause int
@@ -146,6 +156,11 @@ type Engine struct {
 
 	lastPulse time.Time // last answer from any detector
 	fastSeen  bool      // a fast detector has answered since the gate opened
+
+	proofTunnel string    // Firewall.Tunnel when an address was last confirmed
+	tunnelNow   string    // Firewall.Tunnel as last asked
+	tunnelAt    time.Time // when tunnelNow was asked
+	patient     bool      // open past max_unverified, because the tunnel is unchanged
 
 	lastBad   time.Time
 	goodSince time.Time
@@ -293,6 +308,7 @@ func (e *Engine) block(why cause, reason string) {
 	}
 	e.state = Blocked
 	e.waiting = ""
+	e.patient = false
 	e.good = 0
 	e.v6held, e.v6bad = false, false
 	e.verified = map[policy.Channel]bool{}
@@ -307,6 +323,7 @@ func (e *Engine) block(why cause, reason string) {
 
 func (e *Engine) pause(reason string) {
 	e.state = Paused
+	e.patient = false
 	e.closeGate()
 	e.reason = reason
 	e.pausedAt = e.now()
@@ -372,8 +389,10 @@ func (e *Engine) NetworkChange(reason string) {
 func (e *Engine) Suspect(reason string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// Pausing would be a trap if nothing could be verified afterwards.
-	if e.state != Armed || !e.fw.CanVerifyClosed() {
+	// Pausing would be a trap if nothing could be verified afterwards. Through an
+	// unchanged tunnel on this computer nothing can leave past the VPN server, so
+	// a broken connection is checked without interrupting everything else.
+	if e.state != Armed || !e.fw.CanVerifyClosed() || e.sameTunnel() {
 		return false
 	}
 	e.newEpoch()
@@ -561,17 +580,53 @@ func (e *Engine) Observe(o Observation, epoch uint64) {
 		e.block(causeAddress, fmt.Sprintf("%s address changed to %s (%s, seen by %s)", c, ip, loc, o.Source))
 		return
 	}
-	e.lastOK[c] = e.now()
-	e.verified[c] = true
+	e.proven(c)
 	e.accepted(ip, loc)
 	e.tryResume()
+}
+
+// proven records that the address of channel c was confirmed just now.
+func (e *Engine) proven(c policy.Channel) {
+	now := e.now()
+	if e.patient && e.state == Armed && (c == policy.IPv4 || c == policy.IPv6) {
+		e.patient = false
+		e.emit(Event{EvNote, fmt.Sprintf("%s address confirmed again after %s without an answer",
+			c, now.Sub(e.lastOK[c]).Round(time.Second))})
+	}
+	e.lastOK[c] = now
+	e.verified[c] = true
+	if c == policy.IPv4 || c == policy.IPv6 {
+		e.proofTunnel = e.fw.Tunnel(e.approved[policy.IPv6] != nil)
+		e.tunnelNow, e.tunnelAt = e.proofTunnel, now
+	}
+}
+
+// tunnelHolds reports whether a missing answer about channel c may still be
+// waited for: every route to the Internet enters the same VPN tunnel on this
+// computer as when the address was last confirmed. Nothing can then leave past
+// the tunnel's server, and any local change of adapters, addresses or routes
+// pauses at once anyway.
+func (e *Engine) tunnelHolds(c policy.Channel, age time.Duration) bool {
+	return (c == policy.IPv4 || c == policy.IPv6) && age <= e.opt.MaxUnverifiedTunnel && e.sameTunnel()
+}
+
+// sameTunnel reports whether the Internet goes only through the VPN tunnel on
+// this computer that carried the last confirmed address. It asks the system at
+// most once a second.
+func (e *Engine) sameTunnel() bool {
+	if e.proofTunnel == "" {
+		return false
+	}
+	if now := e.now(); now.Sub(e.tunnelAt) >= time.Second || now.Before(e.tunnelAt) {
+		e.tunnelNow, e.tunnelAt = e.fw.Tunnel(e.approved[policy.IPv6] != nil), now
+	}
+	return e.tunnelNow == e.proofTunnel
 }
 
 // releaseIPv6 lets IPv6 through again: its accepted address is back.
 func (e *Engine) releaseIPv6(ip netip.Addr, loc policy.Location) {
 	e.v6held = false
-	e.lastOK[policy.IPv6] = e.now()
-	e.verified[policy.IPv6] = true
+	e.proven(policy.IPv6)
 	e.accepted(ip, loc)
 	if e.state != Armed {
 		e.tryResume()
@@ -686,15 +741,15 @@ func (e *Engine) recover(c policy.Channel, ip netip.Addr, loc policy.Location) {
 	}
 	now := e.now()
 	if beside {
-		e.v6bad, e.verified[c], e.lastOK[c] = false, true, now
+		e.v6bad = false
+		e.proven(c)
 		return
 	}
 	if e.good == 0 {
 		e.goodSince = now
 	}
 	e.good++
-	e.verified[c] = true
-	e.lastOK[c] = now
+	e.proven(c)
 	need := resumeStable
 	if e.slow {
 		need = slowStable
@@ -805,17 +860,29 @@ func (e *Engine) Tick() {
 	switch e.state {
 	case Armed:
 		for c := range e.approved {
-			if c == policy.IPv6 && e.v6held {
+			if c == policy.UDP || (c == policy.IPv6 && e.v6held) {
 				continue
 			}
-			if c != policy.UDP && e.now().Sub(e.lastOK[c]) > e.opt.MaxUnverified {
-				e.pause(fmt.Sprintf("cannot verify %s address", c))
-				return
+			age := e.now().Sub(e.lastOK[c])
+			if age <= e.opt.MaxUnverified {
+				continue
 			}
+			if e.tunnelHolds(c, age) {
+				if !e.patient {
+					e.patient = true
+					e.emit(Event{EvNote, fmt.Sprintf("no answer about the %s address for %s; staying open for up to %s "+
+						"because the Internet still goes only through the VPN tunnel on this computer",
+						c, e.opt.MaxUnverified, e.opt.MaxUnverifiedTunnel)})
+				}
+				continue
+			}
+			e.pause(fmt.Sprintf("cannot verify %s address", c))
+			return
 		}
 		if e.fastSeen && e.opt.MaxSilence > 0 && e.now().Sub(e.lastPulse) > e.opt.MaxSilence {
 			e.fastSeen = false // judge each silence once
-			if e.fw.CanVerifyClosed() {
+			// A silent tunnel is an outage; max_unverified_tunnel still applies.
+			if e.fw.CanVerifyClosed() && !e.sameTunnel() {
 				e.newEpoch()
 				e.pause(fmt.Sprintf("no answer from the network for %s", e.opt.MaxSilence))
 			}
@@ -884,6 +951,8 @@ func (e *Engine) Lock(cand policy.Candidate, countries map[netip.Addr]string, ep
 			e.current[c] = seen{ips[0].Unmap(), "approval"}
 		}
 	}
+	e.proofTunnel = e.fw.Tunnel(approved[policy.IPv6] != nil)
+	e.tunnelNow, e.tunnelAt, e.patient = e.proofTunnel, e.now(), false
 	e.state, e.cause, e.reason, e.waiting, e.warned = Armed, causeNone, "", "", false
 	e.fastSeen, e.resumes = false, nil
 	e.slow, e.v6held, e.v6bad, e.recapture = false, false, false, false

@@ -33,26 +33,27 @@ const DefaultUIPort = 47800
 
 // Config is the whole of anyvpn.ini.
 type Config struct {
-	Interval      time.Duration
-	MaxUnverified time.Duration
-	MaxSilence    time.Duration
-	Tripwire      bool
-	Beat          time.Duration // gap between heartbeats on one tripwire connection
-	UDPCheck      bool
-	LockAdapter   string
-	AllowLAN      bool
-	Popup         bool
-	UpdateCheck   bool
-	AutoResume    bool
-	Follow        policy.Follow
-	IPv4Prefix    int
-	TrustRanges   []netip.Prefix
-	BlockRanges   []netip.Prefix
-	BlockCountry  []string
-	AllowCountry  []string
-	Guard         []string // programs that get Internet only while protected
-	Sites         []string // domains that open only while protected
-	BrowserDNS    bool     // keep browsers on Windows DNS while sites are listed
+	Interval            time.Duration
+	MaxUnverified       time.Duration
+	MaxUnverifiedTunnel time.Duration // used instead while a VPN tunnel here is unchanged; 0 = never
+	MaxSilence          time.Duration
+	Tripwire            bool
+	Beat                time.Duration // gap between heartbeats on one tripwire connection
+	UDPCheck            bool
+	LockAdapter         string
+	AllowLAN            bool
+	Popup               bool
+	UpdateCheck         bool
+	AutoResume          bool
+	Follow              policy.Follow
+	IPv4Prefix          int
+	TrustRanges         []netip.Prefix
+	BlockRanges         []netip.Prefix
+	BlockCountry        []string
+	AllowCountry        []string
+	Guard               []string // programs that get Internet only while protected
+	Sites               []string // domains that open only while protected
+	BrowserDNS          bool     // keep browsers on Windows DNS while sites are listed
 
 	// Linux and macOS. Windows allows the VPN by program (Allow) instead.
 	VPNServers  []string // servers of the VPN, reachable also while blocked
@@ -68,20 +69,21 @@ type Config struct {
 // Default returns the settings used when anyvpn.ini says nothing.
 func Default() Config {
 	return Config{
-		Interval:      2 * time.Second,
-		MaxUnverified: 10 * time.Second,
-		MaxSilence:    3 * time.Second,
-		Tripwire:      true,
-		Beat:          time.Second,
-		UDPCheck:      true,
-		LockAdapter:   LockAuto,
-		Popup:         true,
-		UpdateCheck:   true,
-		AutoResume:    true,
-		BrowserDNS:    true,
-		UIPort:        DefaultUIPort,
-		Follow:        policy.FollowIP,
-		IPv4Prefix:    32,
+		Interval:            2 * time.Second,
+		MaxUnverified:       10 * time.Second,
+		MaxUnverifiedTunnel: time.Minute,
+		MaxSilence:          3 * time.Second,
+		Tripwire:            true,
+		Beat:                time.Second,
+		UDPCheck:            true,
+		LockAdapter:         LockAuto,
+		Popup:               true,
+		UpdateCheck:         true,
+		AutoResume:          true,
+		BrowserDNS:          true,
+		UIPort:              DefaultUIPort,
+		Follow:              policy.FollowIP,
+		IPv4Prefix:          32,
 		Services4: []string{
 			"https://1.1.1.1/cdn-cgi/trace",            // needs no DNS; also reports the country
 			"https://www.cloudflare.com/cdn-cgi/trace", // also reports the country
@@ -216,6 +218,9 @@ func (c Config) Render() string {
 	w("interval = %d", sec(c.Interval))
 	w("# If the address cannot be confirmed for this long, pause the Internet (seconds)")
 	w("max_unverified = %d", sec(c.MaxUnverified))
+	w("# Used instead while the Internet goes only through the same VPN tunnel on this PC: traffic")
+	w("# cannot leave past the VPN server then, and silence is an outage (seconds, 0 = never)")
+	w("max_unverified_tunnel = %d", sec(c.MaxUnverifiedTunnel))
 	w("# Tripwire: keeps connections open and reacts the instant one of them breaks")
 	w("tripwire = %v", c.Tripwire)
 	w("# Milliseconds between heartbeats on each tripwire connection (300..10000). Higher = less data")
@@ -357,6 +362,8 @@ func Parse(text string) (Config, []string) {
 			num(1, 30, func(n int) { c.Interval = time.Duration(n) * time.Second })
 		case "max_unverified":
 			num(3, 300, func(n int) { c.MaxUnverified = time.Duration(n) * time.Second })
+		case "max_unverified_tunnel":
+			num(0, 600, func(n int) { c.MaxUnverifiedTunnel = time.Duration(n) * time.Second })
 		case "max_silence":
 			num(0, 60, func(n int) {
 				if n == 1 {

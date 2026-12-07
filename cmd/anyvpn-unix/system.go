@@ -23,6 +23,11 @@ import (
 
 const appName = "AnyVPN Kill Switch"
 
+// all reports whether every name passes ok.
+func all(names []string, ok func(string) bool) bool {
+	return !slices.ContainsFunc(names, func(n string) bool { return !ok(n) })
+}
+
 // output runs a system tool and returns what it printed. A tool that hangs must
 // not hold up the kill switch.
 func output(name string, args ...string) (string, error) {

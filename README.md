@@ -101,6 +101,23 @@ The icon in the tray, the title bar and the task bar shows the state at a glance
 
 ![Tray icon states: green protected, red blocked, yellow checking, grey off](docs/tray-icon-states.png)
 
+## What's new in 1.4.2
+
+- **No pause for a VPN that merely stalls.** When the Internet goes only
+  through a VPN tunnel on this computer, and that tunnel is the same one that
+  carried the last confirmed address, a check that gets *no answer* is no longer
+  treated as danger: nothing can leave past the VPN server, so a silent tunnel is
+  an outage, not a leak. The Internet stays open for up to a minute
+  ([`max_unverified_tunnel`](#settings)) while the checks keep asking, and open
+  connections, also those of protected programs, survive the stall instead of
+  being cut. An answer with a wrong address still blocks at once, and any change
+  of adapters, addresses or routes still pauses at once. With the VPN on another
+  device, or no VPN tunnel here, nothing changes. All three systems.
+- **Fixed** (Windows): "Your VPN on this PC cannot reconnect while blocked" was
+  shown for VPNs that work inside Windows (such as OpenVPN with Data Channel
+  Offload) even after their program had been allowed. It is now shown only while
+  the program is not allowed.
+
 ## What's new in 1.4.1
 
 - **Quiet notifications** (Windows): of several messages in a row only the
@@ -402,13 +419,28 @@ Good to know:
 | Adapter lock | A VPN tunnel on this computer disappears | Immediate: the firewall rule no longer matches |
 | System notifications | Adapter, address, route, proxy or sleep changes | Immediate |
 | Tripwire | Changes *upstream* that your system never sees: connections kept open break when the exit changes | A reset is seen as it arrives |
-| Silence | The path stops answering altogether | 3 seconds |
+| Silence | The path stops answering altogether (not counted inside an unchanged VPN tunnel on this computer) | 3 seconds |
 | UDP check (STUN) | A new exit address; UDP leaving through a different address than TCP | Every second, one round trip |
 | Full check (HTTPS) | The authoritative address and country | Every 2 to 4 seconds; more often, two at once, when the last answer is getting old |
 
 When a detector is only suspicious, the Internet is closed first, the address is
 verified, and it reopens if nothing changed. In testing on a connection with
 about 130 ms latency that pause lasted 0.4 to 0.9 seconds.
+
+**Paused while checking** means the address could not be confirmed for
+`max_unverified` seconds (10). This is what catches a leak that nothing else
+shows: if the VPN on your phone or router drops, your computer notices no change,
+and on a filtered connection the checks may simply get no answer while other
+traffic already leaves through your real address. So no answer for that long
+closes the Internet until a check answers with an accepted address.
+
+When the VPN runs on this computer it is different: everything is routed into
+its tunnel, and traffic in a tunnel can only reach the Internet through the VPN
+server. As long as that is still so, unchanged since the last confirmed answer,
+the program waits up to `max_unverified_tunnel` seconds (60) before pausing. On an
+unreliable connection, especially with the VPN in TCP mode, where one lost packet
+can stall the whole tunnel for many seconds, this keeps a short stall from
+turning into a longer interruption.
 
 A change made outside your computer cannot be seen without traffic, so no
 program on the computer can promise zero exposure for it. If the device that runs
@@ -497,6 +529,7 @@ system/com.cloudtart.anyvpn`).
 | `auto_resume` | `true` | Reconnect when an accepted address is back |
 | `interval` | `2` | Seconds between full checks |
 | `max_unverified` | `10` | Pause if the address is not confirmed for this long |
+| `max_unverified_tunnel` | `60` | Used instead while the Internet goes only through the same VPN tunnel on this computer; `0` = never |
 | `tripwire` | `true` | Keep sentinel connections open |
 | `tripwire_beat` | `1000` | Milliseconds between heartbeats per connection |
 | `max_silence` | `3` | Pause if no detector hears anything for this long |
@@ -549,8 +582,9 @@ On a metered connection, `tripwire_beat = 3000`, `interval = 5` and
   blocks with a changed `udp` address while the TCP address stayed the same,
   always allow a range of those addresses, or set `udp_check = false`.
 - **Windows:** VPNs that work inside the kernel (the official WireGuard client,
-  OpenVPN with Data Channel Offload, the built-in Windows VPN) cannot be allowed
-  as a VPN program; turn protection off, reconnect, and turn it on again. Between
+  the built-in Windows VPN) cannot be allowed as a VPN program; turn protection
+  off, reconnect, and turn it on again. OpenVPN with Data Channel Offload was
+  seen to reconnect while blocked once its client's program was allowed. Between
   start-up and sign-in the Internet is not watched; protected programs and
   websites stay blocked meanwhile.
 - **Linux:** other firewalls keep working beside it; nothing they allow gets past
@@ -595,6 +629,16 @@ Because you have not accepted that address yet. Press **Approve address** (Linux
 and macOS also: `sudo anyvpn approve`). To accept the other servers of your
 provider too, select their rows under **Accepted addresses** and press **Always
 allow this range**, or add the country under **Always allow these countries**.
+
+### Why does it pause although my Internet works?
+
+It pauses when no address check gets an answer for 10 seconds (see
+[How a change is noticed](#how-a-change-is-noticed)). That usually means the
+connection really stopped for that long, often unnoticed while reading. A VPN
+in TCP mode on a mobile or lossy connection is prone to such stalls; its UDP
+mode or WireGuard usually is not. With the VPN running on this computer the
+program waits up to a minute instead, because the tunnel lets nothing out past
+the VPN server.
 
 ### Will it reconnect by itself?
 
