@@ -47,6 +47,7 @@ mkdir -p /etc/anyvpn
 cat >/etc/anyvpn/anyvpn.ini <<'EOF'
 interval = 1
 max_unverified = 3
+max_unverified_tunnel = 15
 tripwire = false
 udp_check = false
 update_check = false
@@ -243,6 +244,8 @@ if command -v wg >/dev/null && ip link add wg-test type wireguard 2>/dev/null; t
 
 	ip netns exec inet ip link set wg-srv down # the VPN server stops answering
 	check "no way around a dead tunnel" "until_ok '! far' 10"
+	sleep 4 # past max_unverified, within max_unverified_tunnel
+	check "a silent tunnel is not closed at once" '[[ $(state) == PROTECTED* ]]'
 	reaches PAUSED 20
 	ip netns exec inet ip link set wg-srv up
 	reaches PROTECTED 40
