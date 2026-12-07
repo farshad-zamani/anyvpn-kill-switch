@@ -21,8 +21,11 @@ import (
 	"anyvpn/internal/policy"
 )
 
-// Timeout is the longest a single address check may take.
-const Timeout = 4 * time.Second
+// Timeout is the longest a single address check may take. A check needs about
+// five round trips (name, connection, encryption, question); a link that is
+// busy with a large upload can make each of them take a second, and an answer
+// that comes late still proves the address.
+const Timeout = 6 * time.Second
 
 const (
 	dnsRefresh = time.Minute      // older answers are refreshed in the background
@@ -405,7 +408,7 @@ func (p *Prober) DialTCP(ctx context.Context, family, addr string) (net.Conn, er
 		if i == 2 {
 			break
 		}
-		dc, cancel := context.WithTimeout(ctx, 2*time.Second)
+		dc, cancel := context.WithTimeout(ctx, 3*time.Second)
 		conn, err := d.DialContext(dc, "tcp"+family, net.JoinHostPort(ip.Unmap().String(), port))
 		cancel()
 		if err == nil {

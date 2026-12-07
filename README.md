@@ -114,7 +114,9 @@ The icon in the tray, the title bar and the task bar shows the state at a glance
 - **Fewer needless pauses:** when the last confirmation of your address is
   getting old, the program checks more often and asks two services at once, so
   that one slow answer on a slow VPN or phone connection no longer closes the
-  Internet for a few seconds. All three systems.
+  Internet for a few seconds. A check may also take up to 6 seconds instead of
+  4, so a connection busy with a large upload is no longer taken for a lost
+  one. All three systems.
 - The **Accept** list (only this address / same country / same country +
   provider) is gone from the window: **Always allow these countries** and ranges
   made from your accepted addresses do the same, visibly. A `follow` setting you
