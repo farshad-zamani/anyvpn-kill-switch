@@ -3,6 +3,7 @@
 package pf
 
 import (
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -12,7 +13,8 @@ import (
 
 // The real pfctl has the last word on the rules, not our expectations of it.
 // They are loaded into an anchor that is not below com.apple, which no traffic
-// meets. Needs root; CI runs it with sudo.
+// meets. Needs root; CI runs it with sudo. The group is one every Mac has: the
+// program creates its own only when the service starts.
 func TestRealPfctlReadsTheRules(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root")
@@ -26,16 +28,21 @@ func TestRealPfctlReadsTheRules(t *testing.T) {
 	}
 	direct := append(prefixes("5.160.0.0/16", "185.2.12.0/22", "2a01:4f8::/32", "2a02:1234::/29"), many...)
 	servers := addrs("203.0.113.5", "2001:db8::5")
+	// pfctl refuses an interface that does not exist: lo0 always does, en0 nearly always
+	lock := []string{"lo0"}
+	if _, err := net.InterfaceByName("en0"); err == nil {
+		lock = append(lock, "en0")
+	}
 	for _, c := range []struct {
 		name  string
 		rules string
 	}{
-		{"closed", Gate{Group: "_anyvpn", VPN: servers, AllowLAN: true}.Rules()},
-		{"open", Gate{Open: true, Group: "_anyvpn", VPN: servers}.Rules()},
-		{"locked", Gate{Open: true, IPv6: true, Group: "_anyvpn", VPN: servers, Lock: []string{"utun4", "en0"}}.Rules()},
+		{"closed", Gate{Group: "wheel", VPN: servers, AllowLAN: true}.Rules()},
+		{"open", Gate{Open: true, Group: "wheel", VPN: servers}.Rules()},
+		{"locked", Gate{Open: true, IPv6: true, Group: "wheel", VPN: servers, Lock: lock}.Rules()},
 		{"sites", Sites{Addresses: addrs("198.51.100.7"), QUIC: true, Exempt: servers}.Rules()},
-		{"locked, networks outside the tunnel, IPv6", Gate{Open: true, IPv6: true, Group: "_anyvpn", VPN: servers, Lock: []string{"utun4"}, Direct: direct}.Rules()},
-		{"locked, networks outside the tunnel", Gate{Open: true, Group: "_anyvpn", Lock: []string{"utun4"}, Direct: direct}.Rules()},
+		{"locked, networks outside the tunnel, IPv6", Gate{Open: true, IPv6: true, Group: "wheel", VPN: servers, Lock: lock[:1], Direct: direct}.Rules()},
+		{"locked, networks outside the tunnel", Gate{Open: true, Group: "wheel", Lock: lock[:1], Direct: direct}.Rules()},
 	} {
 		cmd := exec.Command("/sbin/pfctl", "-a", anchor, "-f", "-")
 		cmd.Stdin = strings.NewReader(c.rules)
