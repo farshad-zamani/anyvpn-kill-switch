@@ -71,7 +71,7 @@ say "protection on"
 reaches PROTECTED
 check "the Internet is open" web
 check "another user's program passes while open" other
-check "the rules are in the anchor" "pfctl -a com.apple/250.anyvpn -sr | grep -q 'block return out quick all'"
+check "the rules are in the anchor" "pfctl -a com.apple/250.anyvpn -sr | grep -q 'block return out quick inet6 all'"
 
 say "the address changes"
 echo 151.101.1.140 >"$WORK/www/index.html"
@@ -99,12 +99,12 @@ check "the lock is on: $out" '[[ $out == *"ON: traffic may only use"* ]]'
 reaches PROTECTED 30
 check "the Internet is open through the locked adapter" web
 check "another user's program passes the lock" other
-check "the rules name the adapter" "pfctl -a com.apple/250.anyvpn -sr | grep -Eq '^pass out quick on [a-z]+[0-9]+ inet '"
-refuse "and no longer pass every adapter" "pfctl -a com.apple/250.anyvpn -sr | grep -q '^pass out quick inet all'"
+check "the rules name the adapter" "pfctl -a com.apple/250.anyvpn -sr | grep -Eq '^pass out on [a-z]+[0-9]+ inet '"
+refuse "and no longer pass every adapter" "pfctl -a com.apple/250.anyvpn -sr | grep -q '^pass out inet all'"
 "$AV" adapter auto >/dev/null
 reaches PROTECTED 30
 check "the Internet is open without the lock" web
-check "the rules pass every adapter again" "pfctl -a com.apple/250.anyvpn -sr | grep -q '^pass out quick inet all'"
+check "the rules pass every adapter again" "pfctl -a com.apple/250.anyvpn -sr | grep -q '^pass out inet all'"
 
 say "another firewall is on"
 # What the firewall of a VPN does with this system's packet filter: it replaces the

@@ -2,8 +2,18 @@
 // builds the text given to "pfctl -a <anchor> -f -".
 //
 // The rules live in anchors below com.apple/, which the standard /etc/pf.conf
-// evaluates, so the file does not have to be changed. Every pass is "no state":
-// with a state, a connection would keep passing after the gate has closed.
+// evaluates, so the file does not have to be changed.
+//
+// What closes is "quick": nothing that follows can open it again. What opens is
+// not: the rules of another firewall that come after these anchors (the firewall
+// of a VPN, for example) keep the last word on what leaves, and make their own
+// states, so that the answers come back through them. A pass that ended the
+// search would leave the answers of a TCP connection without a state, and such a
+// firewall drops them. Only what the program always needs passes for good: its
+// own checks and the servers of the VPN. Those keep a state, because their
+// answers must find the way back as well; both pass also while the gate is closed,
+// so that no state of theirs outlives it. The other passes hold no state: a
+// connection would keep passing after the gate has closed.
 package pf
 
 import (
@@ -69,8 +79,9 @@ func table(name string, ips []netip.Addr) string {
 	return fmt.Sprintf("table <%s> const { %s }\n", name, strings.Join(s, ", "))
 }
 
-// pass lets what matches through without a state. TCP needs its own rule, which
-// matches every packet and not only the first of a connection.
+// pass lets what matches through, without a state and without ending the search:
+// what follows may still block it. TCP needs its own rule, which matches every
+// packet and not only the first of a connection.
 func pass(b *strings.Builder, interfaces []string, family, tail string) {
 	on := ""
 	if len(interfaces) > 0 {
@@ -79,8 +90,24 @@ func pass(b *strings.Builder, interfaces []string, family, tail string) {
 	if family != "" {
 		family += " "
 	}
-	fmt.Fprintf(b, "pass out quick %s%sproto tcp %s flags any no state\n", on, family, tail)
-	fmt.Fprintf(b, "pass out quick %s%s%s no state\n", on, family, tail)
+	fmt.Fprintf(b, "pass out %s%sproto tcp %s flags any no state\n", on, family, tail)
+	fmt.Fprintf(b, "pass out %s%s%s no state\n", on, family, tail)
+}
+
+// always passes what the program needs at all times, for good, with a state for
+// every flow that starts: the answers of a TCP connection come back only if they
+// find one. What has no state yet, a connection that began before the rules were
+// loaded, passes as well.
+func always(b *strings.Builder, proto, tail string) {
+	switch proto {
+	case "tcp":
+		fmt.Fprintf(b, "pass out quick proto tcp %s flags S/SA keep state\n", tail)
+		fmt.Fprintf(b, "pass out quick proto tcp %s flags any no state\n", tail)
+	case "udp":
+		fmt.Fprintf(b, "pass out quick proto udp %s keep state\n", tail)
+	default:
+		fmt.Fprintf(b, "pass out quick %s keep state\n", tail)
+	}
 }
 
 // networks writes the prefixes of one family as a table.
@@ -145,8 +172,8 @@ func (g Gate) Rules() string {
 	w("pass out quick inet6 proto ipv6-icmp all icmp6-type { 130, 131, 132, 133, 135, 136, 143 } no state")
 	if g.Group != "" {
 		// the program's own checks
-		w("pass out quick proto tcp all flags any group %s no state", g.Group)
-		w("pass out quick proto udp all group %s no state", g.Group)
+		always(&b, "tcp", "all group "+g.Group)
+		always(&b, "udp", "all group "+g.Group)
 	}
 	if g.AllowLAN {
 		// DNS is left out: the router would pass the names on to the Internet
@@ -158,24 +185,31 @@ func (g Gate) Rules() string {
 		}
 	}
 	if len(ips) > 0 {
-		pass(&b, nil, "", "from any to <anyvpn_vpn>")
+		always(&b, "tcp", "from any to <anyvpn_vpn>")
+		always(&b, "", "from any to <anyvpn_vpn>")
 	}
-	if g.Open {
-		// a configured lock without a usable interface opens nothing
-		if len(g.Lock) == 0 || len(on) > 0 {
-			pass(&b, on, "inet", "all")
-			if g.IPv6 {
-				pass(&b, on, "inet6", "all")
-			}
-		}
-		if len(direct4) > 0 {
-			pass(&b, nil, "inet", "from any to <anyvpn_direct4>")
-		}
-		if len(direct6) > 0 {
-			pass(&b, nil, "inet6", "from any to <anyvpn_direct6>")
-		}
+	// a configured lock without a usable interface opens nothing
+	if !g.Open || (len(g.Lock) > 0 && len(on) == 0) {
+		w("block return out quick all")
+		return b.String()
 	}
-	w("block return out quick all")
+	if !g.IPv6 {
+		w("block return out quick inet6 all")
+	}
+	if len(g.Lock) > 0 {
+		// everything but the tunnel is blocked, unless a rule that follows passes it
+		w("block return out all")
+	}
+	pass(&b, on, "inet", "all")
+	if g.IPv6 {
+		pass(&b, on, "inet6", "all")
+	}
+	if len(direct4) > 0 {
+		pass(&b, nil, "inet", "from any to <anyvpn_direct4>")
+	}
+	if len(direct6) > 0 {
+		pass(&b, nil, "inet6", "from any to <anyvpn_direct6>")
+	}
 	return b.String()
 }
 

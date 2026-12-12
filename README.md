@@ -101,6 +101,11 @@ The icon in the tray, the title bar and the task bar shows the state at a glance
 
 ![Tray icon states: green protected, red blocked, yellow checking, grey off](docs/tray-icon-states.png)
 
+## What's new in 1.4.4
+
+- **A VPN's own firewall** (macOS): with the firewall of your VPN program
+  switched on, the Internet no longer stays closed.
+
 ## What's new in 1.4.3
 
 - **Sites your VPN reaches directly now open** (Linux, macOS): with a VPN that
@@ -604,7 +609,8 @@ On a metered connection, `tripwire_beat = 3000`, `interval = 5` and
 - **Linux:** other firewalls keep working beside it; nothing they allow gets past
   the kill switch.
 - **macOS:** the kill switch uses the standard `/etc/pf.conf`; if you replaced it,
-  restore its `com.apple/*` anchor. Between start-up and the start of the service
+  restore its `com.apple/*` anchor. The firewall of a VPN program keeps working
+  beside it: what that firewall blocks stays blocked. Between start-up and the start of the service
   the Internet is not watched. Programs cannot be allowed or blocked one by one:
   the packet filter does not know them.
 - Country and provider data is approximate, like all IP location data.

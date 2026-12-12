@@ -39,6 +39,7 @@ func TestRealPfctlReadsTheRules(t *testing.T) {
 	}{
 		{"closed", Gate{Group: "wheel", VPN: servers, AllowLAN: true}.Rules()},
 		{"open", Gate{Open: true, Group: "wheel", VPN: servers}.Rules()},
+		{"open, IPv6", Gate{Open: true, IPv6: true, Group: "wheel", VPN: servers, AllowLAN: true}.Rules()},
 		{"locked", Gate{Open: true, IPv6: true, Group: "wheel", VPN: servers, Lock: lock}.Rules()},
 		{"sites", Sites{Addresses: addrs("198.51.100.7"), QUIC: true, Exempt: servers}.Rules()},
 		{"locked, networks outside the tunnel, IPv6", Gate{Open: true, IPv6: true, Group: "wheel", VPN: servers, Lock: lock[:1], Direct: direct}.Rules()},
