@@ -57,6 +57,36 @@ func TestLockedGateUsesOnlyTheTunnel(t *testing.T) {
 	}
 }
 
+func prefixes(s ...string) (out []netip.Prefix) {
+	for _, p := range s {
+		out = append(out, netip.MustParsePrefix(p))
+	}
+	return out
+}
+
+// What a VPN keeps outside its tunnel passes the open, locked gate: through the
+// same expiring opening, so that it closes with everything else.
+func TestDirectNetworksPassTheLockedGate(t *testing.T) {
+	direct := prefixes("5.160.0.0/16", "185.2.12.0/22", "2a01:4f8::/32")
+	g := Gate{Open: true, Lock: []string{"wg0"}, Direct: direct}
+	r := g.Ruleset()
+	has(t, r, "chain direct {", "ip daddr { 5.160.0.0/16, 185.2.12.0/22 } accept", "ip6 daddr { 2a01:4f8::/32 } accept",
+		"meta nfproto @gate jump direct", `meta nfproto @gate oifname { "wg0" } accept`)
+	if strings.Index(r, "jump direct") < strings.Index(r, `oifname { "wg0" }`) || strings.Index(r, "jump direct") > strings.Index(r, "reject") {
+		t.Fatal("the jump is not among the passes, before the refusals:\n" + r)
+	}
+	for name, other := range map[string]Gate{
+		"closed":   {Lock: []string{"wg0"}, Direct: direct},
+		"no lock":  {Open: true, Direct: direct},
+		"bad lock": {Open: true, Lock: []string{`x" accept`}, Direct: direct},
+		"nothing":  {Open: true, Lock: []string{"wg0"}},
+	} {
+		if r := other.Ruleset(); strings.Contains(r, "direct") {
+			t.Fatalf("%s: the direct networks pass:\n%s", name, r)
+		}
+	}
+}
+
 func TestLocalNetworkKeepsDNSClosed(t *testing.T) {
 	r := Gate{AllowLAN: true}.Ruleset()
 	has(t, r, "th dport != 53 accept", "meta l4proto != { tcp, udp } accept")

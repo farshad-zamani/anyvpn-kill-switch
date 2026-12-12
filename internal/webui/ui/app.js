@@ -193,6 +193,8 @@ function draw(s) {
   $('#approve').disabled = !s.approve;
   for (const id of ['#block', '#check', '#test']) $(id).disabled = s.standby;
   $('#autostart').checked = s.autostart;
+  if (changed('lockMode', s.lockMode)) $('#lock-mode').value = s.lockMode;
+  $('#lock-note').textContent = s.lock ? s.lock.replace(/^ON:/, 'On:').replace(/^off:/, 'Off:') + '.' : '';
 
   fillList('#blocked', s.blocked, countryName, (cc) => run('country', 'unblock ' + cc));
   fillList('#always', s.always, countryName, (cc) => run('country', 'unallow ' + cc));
@@ -250,6 +252,13 @@ function wire() {
     }
   }));
   $('#autostart').addEventListener('change', (e) => act(() => run('autostart', e.target.checked ? 'on' : 'off')));
+  $('#lock-mode').addEventListener('change', (e) => act(async () => {
+    try {
+      toast((await run('adapter', e.target.value)).text);
+    } finally {
+      delete drawn.lockMode; // show what the program has, also if it refused
+    }
+  }));
 
   for (const [id, verb] of [['#add-blocked', 'block'], ['#add-always', 'allow']]) {
     $(id).addEventListener('submit', (event) => {

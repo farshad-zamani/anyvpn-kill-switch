@@ -60,6 +60,50 @@ func TestOpenGate(t *testing.T) {
 	}
 }
 
+func prefixes(s ...string) (out []netip.Prefix) {
+	for _, p := range s {
+		out = append(out, netip.MustParsePrefix(p))
+	}
+	return out
+}
+
+// A VPN that keeps a country outside its tunnel: with the lock on, that country
+// must still open, and nothing else may leave but through the tunnel.
+func TestDirectNetworks(t *testing.T) {
+	direct := prefixes("5.160.0.0/16", "185.2.12.0/22", "2a01:4f8::/32")
+	g := Gate{Open: true, Lock: []string{"utun4"}, Direct: direct}
+	r := g.Rules()
+	stateless(t, r)
+	has(t, r, "table <anyvpn_direct4> const { 5.160.0.0/16, 185.2.12.0/22 }",
+		"pass out quick inet proto tcp from any to <anyvpn_direct4> flags any no state",
+		"pass out quick inet from any to <anyvpn_direct4> no state",
+		"pass out quick on { utun4 } inet all no state")
+	if strings.Contains(r, "direct6") {
+		t.Fatal("IPv6 passes although only IPv4 was accepted:\n" + r)
+	}
+	g.IPv6 = true
+	has(t, g.Rules(), "table <anyvpn_direct6> const { 2a01:4f8::/32 }", "pass out quick inet6 from any to <anyvpn_direct6> no state")
+
+	// the networks are no reason to open anything else
+	for name, other := range map[string]Gate{
+		"closed":      {Lock: []string{"utun4"}, Direct: direct},
+		"closed lock": {Group: "_anyvpn", Direct: direct},
+		"no lock":     {Open: true, Direct: direct},
+		"bad lock":    {Open: true, Lock: []string{"bad name"}, Direct: direct},
+	} {
+		if r := other.Rules(); strings.Contains(r, "direct") {
+			t.Fatalf("%s: the direct networks pass:\n%s", name, r)
+		}
+	}
+	if r := (Gate{Open: true, Lock: []string{"bad name"}, Direct: direct}).Rules(); strings.Contains(r, "inet all") {
+		t.Fatal("an unusable lock opened everything:\n" + r)
+	}
+	// nothing there: the rules are the same as without the feature
+	if got, want := (Gate{Open: true, Lock: []string{"utun4"}}).Rules(), (Gate{Open: true, Lock: []string{"utun4"}, Direct: []netip.Prefix{{}}}).Rules(); got != want {
+		t.Fatalf("an empty prefix changed the rules:\n%s\n%s", got, want)
+	}
+}
+
 func TestSitesOnlyBlock(t *testing.T) {
 	r := Sites{Addresses: addrs("198.51.100.7", "203.0.113.5"), QUIC: true, Exempt: addrs("203.0.113.5")}.Rules()
 	if strings.Contains(r, "pass") {

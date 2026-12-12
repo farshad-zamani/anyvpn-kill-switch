@@ -29,11 +29,12 @@ const (
 // Gate describes the rules of the kill switch.
 type Gate struct {
 	Open     bool
-	IPv6     bool         // IPv6 passes too
-	Lock     []string     // interfaces the traffic may use; empty: any
-	Group    string       // group of the program itself, which always passes
-	AllowLAN bool         // the local network is reachable also while closed
-	VPN      []netip.Addr // servers of the VPN, reachable also while closed
+	IPv6     bool           // IPv6 passes too
+	Lock     []string       // interfaces the traffic may use; empty: any
+	Group    string         // group of the program itself, which always passes
+	AllowLAN bool           // the local network is reachable also while closed
+	VPN      []netip.Addr   // servers of the VPN, reachable also while closed
+	Direct   []netip.Prefix // networks the VPN routes around its tunnel; they pass an open gate that is locked
 }
 
 // Interface reports whether name can be written into a rule.
@@ -82,6 +83,30 @@ func pass(b *strings.Builder, interfaces []string, family, tail string) {
 	fmt.Fprintf(b, "pass out quick %s%s%s no state\n", on, family, tail)
 }
 
+// networks writes the prefixes of one family as a table.
+func networks(name string, prefixes []netip.Prefix) string {
+	var s []string
+	for _, p := range prefixes {
+		s = append(s, p.String())
+	}
+	return fmt.Sprintf("table <%s> const { %s }\n", name, strings.Join(s, ", "))
+}
+
+// direct splits the networks the VPN routes around its tunnel by family.
+func direct(prefixes []netip.Prefix) (v4, v6 []netip.Prefix) {
+	for _, p := range prefixes {
+		p = netip.PrefixFrom(p.Addr().Unmap().WithZone(""), p.Bits()).Masked()
+		switch {
+		case !p.IsValid():
+		case p.Addr().Is4():
+			v4 = append(v4, p)
+		case p.Addr().Is6():
+			v6 = append(v6, p)
+		}
+	}
+	return v4, v6
+}
+
 // Rules is the content of the anchor of the kill switch.
 func (g Gate) Rules() string {
 	var b strings.Builder
@@ -89,6 +114,29 @@ func (g Gate) Rules() string {
 	ips := sorted(g.VPN)
 	if len(ips) > 0 {
 		b.WriteString(table("anyvpn_vpn", ips))
+	}
+	// With a lock, the networks the VPN keeps outside its tunnel (a country it
+	// reaches directly, for example) must still pass, or they would not open.
+	var on []string
+	if g.Open {
+		for _, n := range g.Lock {
+			if Interface(n) {
+				on = append(on, n)
+			}
+		}
+	}
+	var direct4, direct6 []netip.Prefix
+	if len(on) > 0 {
+		direct4, direct6 = direct(g.Direct)
+		if !g.IPv6 {
+			direct6 = nil
+		}
+		if len(direct4) > 0 {
+			b.WriteString(networks("anyvpn_direct4", direct4))
+		}
+		if len(direct6) > 0 {
+			b.WriteString(networks("anyvpn_direct6", direct6))
+		}
 	}
 	w("pass out quick on lo0 all no state")
 	// getting and keeping an address on the local network
@@ -113,18 +161,18 @@ func (g Gate) Rules() string {
 		pass(&b, nil, "", "from any to <anyvpn_vpn>")
 	}
 	if g.Open {
-		var on []string
-		for _, n := range g.Lock {
-			if Interface(n) {
-				on = append(on, n)
-			}
-		}
 		// a configured lock without a usable interface opens nothing
 		if len(g.Lock) == 0 || len(on) > 0 {
 			pass(&b, on, "inet", "all")
 			if g.IPv6 {
 				pass(&b, on, "inet6", "all")
 			}
+		}
+		if len(direct4) > 0 {
+			pass(&b, nil, "inet", "from any to <anyvpn_direct4>")
+		}
+		if len(direct6) > 0 {
+			pass(&b, nil, "inet6", "from any to <anyvpn_direct6>")
 		}
 	}
 	w("block return out quick all")

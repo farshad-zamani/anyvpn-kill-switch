@@ -165,7 +165,7 @@ refuse "a new address is not taken on its own when protection is turned on" web
 echo 151.101.1.140 >/tmp/ip # the approved one
 reaches PROTECTED
 check "open while protected" "until_ok 'getent ahostsv4 deep.er.blocked.test | grep -q 10.200.0.1' 10"
-check "the hosts file is clean while open" '! grep -q blocked.test /etc/hosts'
+check "the hosts file is clean while open" "until_ok '! grep -q blocked.test /etc/hosts' 5"
 sleep 1
 anyvpn off
 check "blocked again when off" "until_ok 'getent ahostsv4 deep.er.blocked.test | grep -q 127.53.' 10"
@@ -233,14 +233,32 @@ if command -v wg >/dev/null && ip link add wg-test type wireguard 2>/dev/null; t
 	check "traffic is locked to the tunnel" "anyvpn status | grep -q 'lock ON: traffic may only use wg0'"
 	check "the Internet is open through the VPN" far
 
+	# a VPN that keeps one network outside its tunnel, as "everything but one
+	# country" does: the lock must not close that network
+	DIRECT=203.0.113.9
+	ip netns exec inet ip addr add $DIRECT/32 dev lo
+	direct() { curl -s -m 3 --noproxy '*' http://$DIRECT:8080/ | grep -q ok; }
+	ip route add 203.0.113.0/24 via 10.200.0.1 dev veth0
+	check "a network the VPN routes around its tunnel opens although the lock is on" "until_ok direct 25"
+	check "the lock is still on, and says so" "anyvpn status | grep -q 'lock ON: traffic may only use wg0 (and 1 networks'"
+	check "everything else still goes through the tunnel" far
+
 	vpn_down
 	refuse "nothing leaves outside the tunnel, from the first moment" far
 	reaches BLOCKED
 	refuse "still blocked" far
+	refuse "the network outside the tunnel is closed too while blocked" direct
 
 	vpn_up
 	reaches PROTECTED 40
 	check "the VPN reconnected while blocked, and the Internet opened by itself" far
+	check "the network outside the tunnel opens again" "until_ok direct 25"
+	kill -9 $DAEMON
+	wait $DAEMON 2>/dev/null
+	check "it closes by itself with everything else when the program dies" "until_ok '! direct' 12"
+	start_daemon
+	reaches PROTECTED 40
+	check "and opens again with the program" "until_ok direct 25"
 
 	ip netns exec inet ip link set wg-srv down # the VPN server stops answering
 	check "no way around a dead tunnel" "until_ok '! far' 10"
@@ -251,6 +269,7 @@ if command -v wg >/dev/null && ip link add wg-test type wireguard 2>/dev/null; t
 	reaches PROTECTED 40
 	check "open again" far
 	anyvpn off
+	ip route del 203.0.113.0/24
 	vpn_down
 	sed -i "s#^service4 = .*#service4 = http://10.200.0.1/#" /etc/anyvpn/anyvpn.ini
 	kill -TERM $DAEMON

@@ -201,6 +201,7 @@ func lockMoved(lock, now []string) bool {
 type seen struct {
 	servers []netip.Addr
 	marks   []uint32
+	direct  []netip.Prefix // networks the VPN routes around its tunnel
 }
 
 // found keeps the VPN servers seen recently, so that the VPN can reconnect after

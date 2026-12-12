@@ -101,6 +101,15 @@ The icon in the tray, the title bar and the task bar shows the state at a glance
 
 ![Tray icon states: green protected, red blocked, yellow checking, grey off](docs/tray-icon-states.png)
 
+## What's new in 1.4.3
+
+- **Sites your VPN reaches directly now open** (Linux, macOS): with a VPN that
+  keeps some networks outside its tunnel, for example one country, those
+  networks were closed by the adapter lock. They open while you are protected
+  and close with everything else when you are blocked.
+- **Adapter lock in the window** (Linux, macOS): choose Automatic, Always on or
+  Off.
+
 ## What's new in 1.4.2
 
 - **No pause for a VPN that merely stalls.** When the Internet goes only
@@ -243,6 +252,7 @@ Windows: open the text panel (tray menu) and type `test`. Linux and macOS:
 | Accepted addresses | Always allow, never allow or remove addresses; make a range |
 | Programs only while protected (Windows) | Programs that get no Internet without protection |
 | Sites only while protected | Websites that do not open without protection |
+| Adapter lock (Linux, macOS) | Keep traffic inside the VPN tunnel: automatic, always on or off |
 | Start with Windows / from the beginning | Protect from system start |
 
 **An IP range without typing:** select one or more rows (Shift for several),
@@ -324,7 +334,11 @@ VPN that runs as a macOS app extension, a proxy client, or a provider where you
 often switch servers.
 
 When the Internet goes through a VPN tunnel and its server is known, traffic may
-use only that tunnel, so a drop is blocked at once (`lock_adapter`).
+use only that tunnel, so a drop is blocked at once (`lock_adapter`). Networks
+that your VPN routes around its tunnel (split tunnelling) stay reachable, as
+long as you are protected. A VPN program that sends some traffic around the
+tunnel by itself, such as a proxy client with "direct" rules, cannot be told
+apart: set the adapter lock to **Off** for it.
 
 ## Protect from system start
 
@@ -591,7 +605,8 @@ On a metered connection, `tripwire_beat = 3000`, `interval = 5` and
   the kill switch.
 - **macOS:** the kill switch uses the standard `/etc/pf.conf`; if you replaced it,
   restore its `com.apple/*` anchor. Between start-up and the start of the service
-  the Internet is not watched.
+  the Internet is not watched. Programs cannot be allowed or blocked one by one:
+  the packet filter does not know them.
 - Country and provider data is approximate, like all IP location data.
 
 ## Frequently asked questions
@@ -639,6 +654,15 @@ in TCP mode on a mobile or lossy connection is prone to such stalls; its UDP
 mode or WireGuard usually is not. With the VPN running on this computer the
 program waits up to a minute instead, because the tunnel lets nothing out past
 the VPN server.
+
+### Why do some sites not open while I am protected?
+
+On Linux and macOS the adapter lock lets traffic leave only through the VPN
+tunnel. If your VPN is meant to reach some sites directly (for example the sites
+of your own country) and they do not open, the program that does this is going
+around the tunnel in a way that cannot be told from a leak. Set **Adapter lock**
+to **Off** in the window (or `sudo anyvpn adapter off`); the other protections
+stay on.
 
 ### Will it reconnect by itself?
 

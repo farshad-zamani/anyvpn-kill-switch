@@ -114,6 +114,15 @@
     <input type="checkbox" id="autostart">
     Protect the Internet from the beginning, when the computer starts
   </label>
+  <div class="row lock">
+    <label for="lock-mode">Adapter lock</label>
+    <select id="lock-mode">
+      <option value="auto">Automatic</option>
+      <option value="always">Always on</option>
+      <option value="off">Off</option>
+    </select>
+  </div>
+  <p class="hint lock-note"><span id="lock-note"></span> While it is on, nothing leaves the computer except through the VPN tunnel. Turn it off if your VPN is meant to reach some sites directly and they do not open.</p>
   <p id="info" class="info"></p>
 
   <footer>

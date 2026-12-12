@@ -92,6 +92,19 @@ out=$("$AV" test)
 check "anyvpn test passes: $(echo "$out" | head -1)" '[[ $out == PASSED* ]]'
 reaches PROTECTED 30
 
+say "the adapter lock"
+out=$("$AV" adapter always)
+check "the lock is on: $out" '[[ $out == *"ON: traffic may only use"* ]]'
+reaches PROTECTED 30
+check "the Internet is open through the locked adapter" web
+check "another user's program passes the lock" other
+check "the rules name the adapter" "pfctl -a com.apple/250.anyvpn -sr | grep -Eq '^pass out quick on [a-z]+[0-9]+ inet '"
+refuse "and no longer pass every adapter" "pfctl -a com.apple/250.anyvpn -sr | grep -q '^pass out quick inet all'"
+"$AV" adapter auto >/dev/null
+reaches PROTECTED 30
+check "the Internet is open without the lock" web
+check "the rules pass every adapter again" "pfctl -a com.apple/250.anyvpn -sr | grep -q '^pass out quick inet all'"
+
 say "the program is killed"
 kill -9 $DAEMON
 wait $DAEMON 2>/dev/null

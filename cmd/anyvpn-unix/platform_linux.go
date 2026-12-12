@@ -118,6 +118,7 @@ func (p *linux) scan() seen {
 			}
 		}
 		now.servers = append(now.servers, unixnet.HostRoutes(routes, p.tunnel, p.Resolvers())...)
+		now.direct = unixnet.Bypass(routes, p.tunnel)
 	}
 	if out, err := output("ip", "xfrm", "state"); err == nil {
 		now.servers = append(now.servers, unixnet.XfrmPeers(out, isLocal)...)
@@ -128,10 +129,14 @@ func (p *linux) scan() seen {
 // remember keeps what a look found, and reports whether the rules must change.
 // The caller holds mu.
 func (p *linux) remember(now seen) bool {
-	p.now = now
-	changed := p.found.add(now.servers, now.marks)
+	changed := !slices.Equal(p.now.direct, now.direct)
 	if changed {
+		p.log("networks routed around the VPN tunnel: %d (they pass an adapter lock)", len(now.direct))
+	}
+	p.now = now
+	if p.found.add(now.servers, now.marks) {
 		p.found.save(filepath.Join(p.dirs.State, foundFile))
+		changed = true
 	}
 	return changed
 }
@@ -149,6 +154,7 @@ func (p *linux) apply() error {
 	p.gate.VPN = union(p.given, p.found.Servers)
 	p.gate.FWMarks = p.found.Marks
 	p.gate.Lock = p.lock
+	p.gate.Direct = p.now.direct
 	p.gate.Lifetime = deadMan
 	if err := nftApply(p.gate.Ruleset()); err != nil {
 		return err
@@ -336,7 +342,11 @@ func (p *linux) LockStatus() string {
 		}
 		return "off: " + why
 	}
-	return "ON: traffic may only use " + strings.Join(p.lock, " and ")
+	text := "ON: traffic may only use " + strings.Join(p.lock, " and ")
+	if n := len(p.now.direct); n > 0 {
+		text += fmt.Sprintf(" (and %d networks your VPN routes around it)", n)
+	}
+	return text
 }
 
 func (p *linux) Servers() []netip.Addr {

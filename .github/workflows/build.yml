@@ -83,6 +83,10 @@ jobs:
         run: |
           go vet ./internal/... ./cmd/anyvpn-unix
           go test ./internal/...
+      - name: The real packet filter reads the rules
+        run: |
+          go test -c -o pf.test ./internal/pf
+          sudo ./pf.test -test.run RealPfctl -test.v
       - name: Build the package
         run: |
           packaging/macos/build.sh "$(cat VERSION)" dist

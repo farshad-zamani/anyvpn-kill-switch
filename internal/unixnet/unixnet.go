@@ -140,6 +140,126 @@ func HostRoutes(routes []Route, tunnel func(string) bool, exclude []netip.Addr) 
 	return list
 }
 
+// maxBypass bounds the networks written into one firewall rule.
+const maxBypass = 4096
+
+// Bypass are the networks the routing table sends around the VPN tunnel: static
+// routes through a gateway on an interface that is not a tunnel. A VPN that keeps
+// one country, or a company network, outside the tunnel adds them. Single
+// addresses are left out (they are VPN servers, see HostRoutes), and so is the
+// local network, which has no gateway. Anything shorter than /8 (IPv4) or /16
+// (IPv6) is a route of the tunnel itself, not an exception to it.
+func Bypass(routes []Route, tunnel func(string) bool) []netip.Prefix {
+	var list []netip.Prefix
+	for _, r := range routes {
+		if r.Gateway == "" || tunnel(r.Device) || (r.Table != "" && r.Table != "main" && r.Table != "254") {
+			continue
+		}
+		if r.Flags != "" { // macOS: a static route through a gateway, not a host, cloned or scoped one
+			if !strings.Contains(r.Flags, "G") || !strings.Contains(r.Flags, "S") || strings.ContainsAny(r.Flags, "HIWLBRbm") {
+				continue
+			}
+		}
+		if _, ok := address(r.Gateway); !ok {
+			continue // "link#4" and hardware addresses are no gateways
+		}
+		p, ok := destination(r.Destination)
+		if !ok || p.IsSingleIP() || !p.Addr().IsGlobalUnicast() || p.Bits() < shortest(p.Addr()) {
+			continue
+		}
+		list = append(list, p)
+	}
+	slices.SortFunc(list, func(a, b netip.Prefix) int {
+		if c := a.Addr().Compare(b.Addr()); c != 0 {
+			return c
+		}
+		return a.Bits() - b.Bits()
+	})
+	// A network inside another one adds nothing, and a firewall refuses sets
+	// whose entries overlap. The list is in order, so only the last one kept can
+	// contain the next.
+	kept := list[:0]
+	for _, p := range list {
+		if len(kept) > 0 && kept[len(kept)-1].Contains(p.Addr()) && kept[len(kept)-1].Bits() <= p.Bits() {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	if len(kept) > maxBypass {
+		kept = kept[:maxBypass]
+	}
+	return kept
+}
+
+// shortest is the shortest network Bypass accepts.
+func shortest(a netip.Addr) int {
+	if a.Is4() {
+		return 8
+	}
+	return 16
+}
+
+// destination reads the destination of a route. macOS writes an IPv4 network
+// without its trailing zero parts: "5.160/16", and "192.168" for a class C
+// network, whose length it leaves out when it is the natural one.
+func destination(s string) (netip.Prefix, bool) {
+	addr, length, hasLength := strings.Cut(s, "/")
+	addr, _, _ = strings.Cut(addr, "%") // the zone of a link-local address
+	bits := -1
+	if hasLength {
+		n, err := strconv.Atoi(length)
+		if err != nil {
+			return netip.Prefix{}, false
+		}
+		bits = n
+	}
+	if strings.Contains(addr, ":") {
+		a, err := netip.ParseAddr(addr)
+		if err != nil {
+			return netip.Prefix{}, false
+		}
+		if bits < 0 {
+			bits = 128
+		}
+		p, err := a.Prefix(bits)
+		return p, err == nil
+	}
+	parts := strings.Split(addr, ".")
+	written := len(parts)
+	if written > 4 {
+		return netip.Prefix{}, false
+	}
+	for len(parts) < 4 {
+		parts = append(parts, "0")
+	}
+	a, err := netip.ParseAddr(strings.Join(parts, "."))
+	if err != nil {
+		return netip.Prefix{}, false
+	}
+	if bits < 0 {
+		first := a.As4()[0]
+		switch {
+		case written == 4:
+			bits = 32
+		case first < 128:
+			bits = 8
+		case first < 192:
+			bits = 16
+		case first < 224:
+			bits = 24
+		default:
+			return netip.Prefix{}, false
+		}
+		if written < 4 {
+			if m, _ := a.Prefix(bits); m.Addr() != a {
+				return netip.Prefix{}, false // not what its natural length would write
+			}
+		}
+	}
+	p, err := a.Prefix(bits)
+	return p, err == nil
+}
+
 // XfrmPeers are the other ends of the IPsec associations in "ip xfrm state".
 // local reports whether an address belongs to this computer.
 func XfrmPeers(out string, local func(netip.Addr) bool) []netip.Addr {

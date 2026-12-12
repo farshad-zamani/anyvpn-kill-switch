@@ -135,6 +135,7 @@ func (p *mac) tunnel(name string) bool {
 // that it can run without holding up the kill switch.
 func (p *mac) scan() seen {
 	var servers []netip.Addr
+	var direct []netip.Prefix
 	if tunnelUp(p.tunnel) {
 		if out, err := output("wg", "show", "all", "endpoints"); err == nil {
 			servers = append(servers, unixnet.Endpoints(out)...)
@@ -146,6 +147,7 @@ func (p *mac) scan() seen {
 			}
 		}
 		servers = append(servers, unixnet.HostRoutes(routes, p.tunnel, p.Resolvers())...)
+		direct = unixnet.Bypass(routes, p.tunnel)
 	}
 	if out, err := output("/usr/sbin/scutil", "--nc", "list"); err == nil {
 		for _, name := range unixnet.ScutilConnected(out) {
@@ -158,16 +160,20 @@ func (p *mac) scan() seen {
 			}
 		}
 	}
-	return seen{servers: servers}
+	return seen{servers: servers, direct: direct}
 }
 
 // remember keeps what a look found, and reports whether the rules must change.
 // The caller holds mu.
 func (p *mac) remember(now seen) bool {
-	p.now = now
-	changed := p.found.add(now.servers, nil)
+	changed := !slices.Equal(p.now.direct, now.direct)
 	if changed {
+		p.log("networks routed around the VPN tunnel: %d (they pass an adapter lock)", len(now.direct))
+	}
+	p.now = now
+	if p.found.add(now.servers, nil) {
 		p.found.save(filepath.Join(p.dirs.State, foundFile))
+		changed = true
 	}
 	return changed
 }
@@ -182,6 +188,7 @@ func (p *mac) rules(open bool) string {
 	g := p.gate
 	g.Open, g.Group, g.Lock = open, group, p.lock
 	g.VPN = union(p.given, p.found.Servers)
+	g.Direct = p.now.direct
 	return g.Rules()
 }
 
@@ -429,7 +436,11 @@ func (p *mac) LockStatus() string {
 		}
 		return "off: " + why
 	}
-	return "ON: traffic may only use " + strings.Join(p.lock, " and ")
+	text := "ON: traffic may only use " + strings.Join(p.lock, " and ")
+	if n := len(p.now.direct); n > 0 {
+		text += fmt.Sprintf(" (and %d networks your VPN routes around it)", n)
+	}
+	return text
 }
 
 func (p *mac) Servers() []netip.Addr {

@@ -35,13 +35,14 @@ const (
 
 // Gate describes the rules of the kill switch.
 type Gate struct {
-	Open     bool          // traffic passes while the opening is refreshed
-	IPv6     bool          // IPv6 passes too
-	Lock     []string      // interfaces the traffic may use; empty: any
-	Lifetime time.Duration // how long an opening lasts without a refresh
-	AllowLAN bool          // the local network is reachable also while closed
-	VPN      []netip.Addr  // servers of the VPN, reachable also while closed
-	FWMarks  []uint32      // marks of the packets WireGuard sends to its server
+	Open     bool           // traffic passes while the opening is refreshed
+	IPv6     bool           // IPv6 passes too
+	Lock     []string       // interfaces the traffic may use; empty: any
+	Lifetime time.Duration  // how long an opening lasts without a refresh
+	AllowLAN bool           // the local network is reachable also while closed
+	VPN      []netip.Addr   // servers of the VPN, reachable also while closed
+	FWMarks  []uint32       // marks of the packets WireGuard sends to its server
+	Direct   []netip.Prefix // networks the VPN routes around its tunnel; they pass an open gate that is locked
 }
 
 // Interface reports whether name can be written into a rule.
@@ -68,6 +69,23 @@ func split(ips []netip.Addr) (v4, v6 string) {
 			a = append(a, ip.String())
 		case ip.Is6():
 			b = append(b, ip.String())
+		}
+	}
+	return strings.Join(a, ", "), strings.Join(b, ", ")
+}
+
+// splitPrefixes writes the networks of each family as the elements of a set.
+// They must not overlap; unixnet.Bypass takes care of that.
+func splitPrefixes(prefixes []netip.Prefix) (v4, v6 string) {
+	var a, b []string
+	for _, p := range prefixes {
+		p = netip.PrefixFrom(p.Addr().Unmap().WithZone(""), p.Bits()).Masked()
+		switch {
+		case !p.IsValid():
+		case p.Addr().Is4():
+			a = append(a, p.String())
+		default:
+			b = append(b, p.String())
 		}
 	}
 	return strings.Join(a, ", "), strings.Join(b, ", ")
@@ -141,6 +159,23 @@ func (g Gate) Ruleset() string {
 		}
 	}
 
+	// What the VPN routes around its tunnel passes while the gate is open and
+	// locked, which would otherwise close it. It is its own chain so that the
+	// opening, which expires, decides about it, and not a rule that outlives the
+	// program.
+	d4, d6 := splitPrefixes(g.Direct)
+	direct := g.Open && locked && g.lock() != "" && (d4 != "" || d6 != "")
+	if direct {
+		w("  chain direct {")
+		if d4 != "" {
+			w("    ip daddr { %s } accept", d4)
+		}
+		if d6 != "" {
+			w("    ip6 daddr { %s } accept", d6)
+		}
+		w("  }")
+	}
+
 	w("  chain output {")
 	w("    type filter hook output priority 0; policy drop;")
 	w(`    oifname "lo" accept`)
@@ -159,6 +194,9 @@ func (g Gate) Ruleset() string {
 	}
 	common()
 	pass("oifname")
+	if direct {
+		w("    meta nfproto @gate jump direct")
+	}
 	// new connections fail at once instead of hanging
 	w("    meta l4proto tcp tcp flags & (fin | syn | rst | ack) == syn reject with tcp reset")
 	w("    meta l4proto udp ct state new reject")
