@@ -13,7 +13,7 @@ SITE=http://1.1.1.1/ # by address, so that no name lookup is involved
 if [[ $EUID != 0 ]]; then echo "run as root"; exit 2; fi
 
 # whatever happens, the machine gets its network back
-(sleep 240; /sbin/pfctl -d) >/dev/null 2>&1 &
+(sleep 420; /sbin/pfctl -d) >/dev/null 2>&1 &
 SAFETY=$!
 
 say() { printf '\n== %s\n' "$*"; }
@@ -80,7 +80,8 @@ refuse "the Internet is blocked" web
 refuse "another user's program is blocked" other
 refuse "ping is blocked" 'ping -c 1 -t 3 1.1.1.1'
 GID=$(dscl . -read /Groups/_anyvpn PrimaryGroupID | awk '{print $2}')
-check "the program's own group passes" "python3 -c 'import os,socket; os.setegid($GID); socket.create_connection((\"1.1.1.1\", 80), 5)'"
+group_connect() { python3 -c "import os,socket; os.setegid($GID); socket.create_connection(('1.1.1.1', 80), 5)"; }
+check "the program's own group passes" group_connect
 
 say "the accepted address returns"
 echo 93.184.216.34 >"$WORK/www/index.html"
@@ -104,6 +105,56 @@ refuse "and no longer pass every adapter" "pfctl -a com.apple/250.anyvpn -sr | g
 reaches PROTECTED 30
 check "the Internet is open without the lock" web
 check "the rules pass every adapter again" "pfctl -a com.apple/250.anyvpn -sr | grep -q '^pass out quick inet all'"
+
+say "another firewall is on"
+# What the firewall of a VPN does with this system's packet filter: it replaces the
+# main rules, blocks everything, and lets one adapter pass with states (for TCP pf
+# keeps a state from the first packet only, so an answer that finds no state is
+# dropped). Its rules come after those of the program. The adapter here is the one
+# the Internet uses, in place of a tunnel. What the machine's own agent needs keeps passing.
+IF=$(route -n get default | awk '/interface:/ {print $2}')
+BLOCKED="curl -s -o /dev/null -m 5 --noproxy '*' http://1.0.0.1/"
+{
+	echo 'set skip on lo0'
+	for k in scrub nat rdr dummynet; do echo "$k-anchor \"com.apple/*\""; done
+	echo 'anchor "com.apple/*"'
+	echo 'load anchor "com.apple" from "/etc/pf.anchors/com.apple"'
+	[[ -n ${SUDO_USER:-} ]] && echo "pass out quick user $SUDO_USER flags any keep state"
+	echo 'block all'
+	echo 'block out quick inet proto tcp from any to 1.0.0.1'
+	echo "pass out quick on $IF inet from any to any"
+	echo "pass in quick on $IF inet from any to any"
+} >"$WORK/other.conf"
+other_on() { /sbin/pfctl -F all -f "$WORK/other.conf" 2>"$WORK/other.err"; }
+other_off() { /sbin/pfctl -F all -f /etc/pf.conf >/dev/null 2>&1; }
+if other_on; then
+	ok "the other firewall's rules are loaded (interface $IF)"
+else
+	bad "the other firewall's rules did not load: $(cat "$WORK/other.err")"
+fi
+reaches PROTECTED 30
+check "the Internet is open" web
+check "another user's program passes" other
+check "the program's own group is answered" group_connect
+refuse "what the other firewall blocks stays blocked" "$BLOCKED"
+echo 151.101.1.140 >"$WORK/www/index.html"
+reaches BLOCKED
+refuse "the Internet is blocked" web
+refuse "another user's program is blocked" other
+check "the program's own group is still answered" group_connect
+echo 93.184.216.34 >"$WORK/www/index.html"
+reaches PROTECTED 30
+check "the Internet is open again" web
+"$AV" adapter always >/dev/null
+reaches PROTECTED 30
+check "the Internet is open through the locked adapter" web
+refuse "what the other firewall blocks stays blocked" "$BLOCKED"
+"$AV" adapter auto >/dev/null
+reaches PROTECTED 30
+other_off
+reaches PROTECTED 30
+check "the Internet is open when the other firewall is off again" web
+check "the rules of the program are still in place" "pfctl -a com.apple/250.anyvpn -sr | grep -q ."
 
 say "the program is killed"
 kill -9 $DAEMON
