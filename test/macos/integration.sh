@@ -93,6 +93,11 @@ out=$("$AV" test)
 check "anyvpn test passes: $(echo "$out" | head -1)" '[[ $out == PASSED* ]]'
 reaches PROTECTED 30
 
+say "the test message"
+# a runner shows nothing to anyone: the command must answer, whatever the system says
+out=$("$AV" notify 2>&1)
+check "it answers: $out" '[[ $out == *"test message was sent"* || $out == *"could not be sent"* || $out == *"no one is signed in"* ]]'
+
 say "the adapter lock"
 out=$("$AV" adapter always)
 check "the lock is on: $out" '[[ $out == *"ON: traffic may only use"* ]]'

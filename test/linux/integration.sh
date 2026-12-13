@@ -113,6 +113,10 @@ out=$(anyvpn test)
 check "anyvpn test passes: $(echo "$out" | head -1)" '[[ $out == PASSED* ]]'
 reaches PROTECTED 30
 
+say "the test message"
+out=$(anyvpn notify)
+check "it answers; nobody sits at a desktop here: $out" '[[ $out == *"no one is signed in"* || $out == *"notify-send is not installed"* ]]'
+
 say "the program is killed"
 kill -9 $DAEMON
 wait $DAEMON 2>/dev/null

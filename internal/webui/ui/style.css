@@ -132,6 +132,8 @@ tbody tr.selected { background: var(--select); }
 .row.lock { margin: 10px 2px 0; }
 .row.lock select { flex: 0 1 14em; }
 .lock-note { margin: 4px 2px 8px; }
+.row.notify { margin: 8px 2px 0; }
+.notify-note { margin: 4px 2px 8px; }
 .info { color: var(--muted); font-size: 12.5px; margin: 0 2px; }
 
 footer {

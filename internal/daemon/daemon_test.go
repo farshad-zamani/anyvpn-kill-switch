@@ -448,6 +448,18 @@ func TestVPNServers(t *testing.T) {
 	}
 }
 
+// A test message works with protection off, and reaches the people at the computer.
+func TestTestMessage(t *testing.T) {
+	w := newWorld(t)
+	d := w.start()
+	w.must(d, "notify", "")
+	var notes []string
+	w.f.with(func() { notes = slices.Clone(w.f.notes) })
+	if len(notes) != 1 || !strings.Contains(notes[0], "test message") {
+		t.Fatal(notes)
+	}
+}
+
 func TestUpdateCheckOnlyWhileProtected(t *testing.T) {
 	old := latest
 	defer func() { latest = old }()

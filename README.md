@@ -105,6 +105,8 @@ The icon in the tray, the title bar and the task bar shows the state at a glance
 
 - **A VPN's own firewall** (macOS): with the firewall of your VPN program
   switched on, the Internet no longer stays closed.
+- **Messages** (Linux, macOS): the window has a test button and says what to
+  allow in the system settings when no message appears.
 
 ## What's new in 1.4.3
 
@@ -486,6 +488,7 @@ All need administrator rights, for example `sudo anyvpn status`.
 | `vpn list \| add <server> \| remove <n>` | VPN servers reachable while blocked |
 | `site list \| add <domain> \| remove <domain or n>` | Websites open only while protected |
 | `adapter auto\|always\|off` | Lock traffic to the VPN adapter |
+| `notify` | Send a test message (Linux, macOS) |
 | `ui` | Open the window |
 | `log`, `update`, `cleanup`, `version` | Log, update check, remove every rule |
 
@@ -610,7 +613,9 @@ On a metered connection, `tripwire_beat = 3000`, `interval = 5` and
   the kill switch.
 - **macOS:** the kill switch uses the standard `/etc/pf.conf`; if you replaced it,
   restore its `com.apple/*` anchor. The firewall of a VPN program keeps working
-  beside it: what that firewall blocks stays blocked. Between start-up and the start of the service
+  beside it: what that firewall blocks stays blocked. Messages come from
+  “Script Editor”: allow it in System Settings > Notifications (the window has a
+  test button). Between start-up and the start of the service
   the Internet is not watched. Programs cannot be allowed or blocked one by one:
   the packet filter does not know them.
 - Country and provider data is approximate, like all IP location data.

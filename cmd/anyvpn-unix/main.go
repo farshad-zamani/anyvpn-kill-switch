@@ -94,6 +94,7 @@ usage: sudo anyvpn <command>      (the window: anyvpn ui)
   approve [-y]               review the current address and reconnect
   block                      cut the Internet now
   test                       verify that blocking really works on this computer
+  notify                     send a test message, to see that the system shows it
   autostart on|off           protect from system start
  Which addresses are acceptable
   follow ip|country|network  only this address / same country / same country and operator
@@ -351,7 +352,7 @@ func command(name string, args []string) int {
 		first = strings.ToLower(args[0])
 	}
 	switch name {
-	case "status", "check", "block", "test", "follow", "country", "range", "history", "lookup", "adapter", "autostart":
+	case "status", "check", "block", "test", "follow", "country", "range", "history", "lookup", "adapter", "autostart", "notify":
 		return show(call(name, rest))
 	case "on", "start":
 		return show(call("start", ""))

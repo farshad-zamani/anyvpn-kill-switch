@@ -5,6 +5,7 @@ package main
 // open a second process closes it if the program stops being alive.
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -493,27 +494,63 @@ func console() uint32 {
 	return 0
 }
 
+// notification builds the command that shows a message to the user at the screen.
+// The texts are arguments of the script, never part of it.
+func notification(uid uint32, title, text string) *exec.Cmd {
+	id := strconv.FormatUint(uint64(uid), 10)
+	return exec.Command("/bin/launchctl", "asuser", id, "/usr/bin/sudo", "-u", "#"+id, "/usr/bin/osascript",
+		"-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run",
+		title, text)
+}
+
+// Notify shows a message. macOS shows it as coming from Script Editor, and only
+// if that is allowed in the notification settings, which the system does not say
+// when it is not: so what could be seen is written to the log.
 func (p *mac) Notify(title, text string, _ bool) {
 	uid := console()
 	if uid == 0 {
 		return
 	}
-	// the texts are arguments of the script, never part of it
-	cmd := exec.Command("/bin/launchctl", "asuser", strconv.FormatUint(uint64(uid), 10),
-		"/usr/bin/sudo", "-u", "#"+strconv.FormatUint(uint64(uid), 10), "/usr/bin/osascript",
-		"-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run",
-		title, text)
-	if err := cmd.Start(); err == nil {
-		go func() {
-			done := make(chan struct{})
-			go func() { cmd.Wait(); close(done) }()
-			select {
-			case <-done:
-			case <-time.After(10 * time.Second):
-				cmd.Process.Kill()
-			}
-		}()
+	go func() {
+		if _, err := p.show(uid, title, text); err != nil {
+			p.log("notification: %v", err)
+		}
+	}()
+}
+
+// show sends a message and waits for the system tool.
+func (p *mac) show(uid uint32, title, text string) (string, error) {
+	cmd := notification(uid, title, text)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		return "", err
 	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return "", fmt.Errorf("%v %s", err, strings.TrimSpace(out.String()))
+		}
+	case <-time.After(8 * time.Second):
+		cmd.Process.Kill()
+		return "", errors.New("the system did not answer in time")
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// NotifyTest sends a message and says what the system answered. It cannot know
+// whether the message was shown: that needs the notification settings.
+func (p *mac) NotifyTest(title, text string) (string, error) {
+	uid := console()
+	if uid == 0 {
+		return "", errors.New("no one is signed in at the screen of this Mac")
+	}
+	if _, err := p.show(uid, title, text); err != nil {
+		return "", fmt.Errorf("the message could not be sent: %w", err)
+	}
+	return "A test message was sent. If it does not appear, allow Script Editor in System Settings > Notifications, and turn Focus off.", nil
 }
 
 func (p *mac) Proxy() (string, string) {

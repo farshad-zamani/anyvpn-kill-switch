@@ -4,6 +4,7 @@ package main
 // mark, and the dead man's switch is an element with a timeout in the kernel.
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -493,19 +494,25 @@ func homeOf(uid uint32) string {
 	return ""
 }
 
-func (p *linux) Notify(title, text string, warning bool) {
-	if _, err := exec.LookPath("notify-send"); err != nil {
-		return
-	}
+// notification builds the command that shows a message to one person.
+func notification(who person, title, text string, warning bool) *exec.Cmd {
 	urgency := "normal"
 	if warning {
 		urgency = "critical"
 	}
 	escape := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	cmd := exec.Command("notify-send", "-a", appName, "-i", "anyvpn", "-u", urgency, "--", title, escape.Replace(text))
+	cmd.Env = who.env()
+	asUser(cmd, who.uid, who.gid)
+	return cmd
+}
+
+func (p *linux) Notify(title, text string, warning bool) {
+	if _, err := exec.LookPath("notify-send"); err != nil {
+		return
+	}
 	for _, who := range people() {
-		cmd := exec.Command("notify-send", "-a", appName, "-i", "anyvpn", "-u", urgency, "--", title, escape.Replace(text))
-		cmd.Env = who.env()
-		asUser(cmd, who.uid, who.gid)
+		cmd := notification(who, title, text, warning)
 		go func() {
 			if err := cmd.Start(); err != nil {
 				return
@@ -519,6 +526,32 @@ func (p *linux) Notify(title, text string, warning bool) {
 			}
 		}()
 	}
+}
+
+// NotifyTest sends a message and says what the system answered.
+func (p *linux) NotifyTest(title, text string) (string, error) {
+	if _, err := exec.LookPath("notify-send"); err != nil {
+		return "", errors.New("notify-send is not installed, so no message can be shown (package libnotify-bin, or libnotify)")
+	}
+	who := people()
+	if len(who) == 0 {
+		return "", errors.New("no one is signed in to a desktop session")
+	}
+	for _, w := range who {
+		cmd := notification(w, title, text, false)
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		err := cmd.Start()
+		if err == nil {
+			timer := time.AfterFunc(8*time.Second, func() { cmd.Process.Kill() })
+			err = cmd.Wait()
+			timer.Stop()
+		}
+		if err != nil {
+			return "", fmt.Errorf("the message could not be sent: %v %s", err, strings.TrimSpace(out.String()))
+		}
+	}
+	return "A test message was sent. If it does not appear, check that your desktop shows notifications.", nil
 }
 
 // Proxy reads the desktop's proxy setting (GNOME and those that share it).

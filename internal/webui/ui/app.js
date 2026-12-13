@@ -96,6 +96,21 @@ function changed(name, value) {
   return true;
 }
 
+// What to do when the system does not show the messages, which only the person at
+// the computer can do.
+const messageHelp = {
+  macOS: 'Messages are shown by macOS as coming from “Script Editor”. If the test message does not appear, open System Settings → Notifications → Script Editor and allow notifications (if it is not listed, press the button first), and turn Focus off.',
+  Linux: 'Messages are sent with notify-send (package libnotify-bin, or libnotify). If the test message does not appear, install it and check that your desktop shows notifications.',
+};
+
+function drawMessages(system) {
+  const help = messageHelp[system] || '';
+  document.querySelector('.notify').hidden = !help;
+  $('#notify-note').hidden = !help;
+  $('#notify-note').textContent = help;
+  $('#notify-settings').hidden = system !== 'macOS';
+}
+
 function fillList(id, items, label, remove) {
   if (!changed(id, items)) return;
   const list = $(id);
@@ -195,6 +210,7 @@ function draw(s) {
   $('#autostart').checked = s.autostart;
   if (changed('lockMode', s.lockMode)) $('#lock-mode').value = s.lockMode;
   $('#lock-note').textContent = s.lock ? s.lock.replace(/^ON:/, 'On:').replace(/^off:/, 'Off:') + '.' : '';
+  if (changed('system', s.system)) drawMessages(s.system);
 
   fillList('#blocked', s.blocked, countryName, (cc) => run('country', 'unblock ' + cc));
   fillList('#always', s.always, countryName, (cc) => run('country', 'unallow ' + cc));
@@ -250,6 +266,9 @@ function wire() {
     } else if (await ask('Turn protection off?\n\nFrom then on nothing stops the Internet when your address changes.\nProtected sites stay blocked until protection is on again.', 'Turn off')) {
       toast((await run('stop')).text);
     }
+  }));
+  $('#notify-test').addEventListener('click', () => act(async () => {
+    toast((await run('notify')).text);
   }));
   $('#autostart').addEventListener('change', (e) => act(() => run('autostart', e.target.checked ? 'on' : 'off')));
   $('#lock-mode').addEventListener('change', (e) => act(async () => {

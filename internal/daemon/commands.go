@@ -122,6 +122,8 @@ func (d *Daemon) Handle(r Request) Response {
 		reply(d.lookupCmd(r.Arg))
 	case "adapter":
 		reply(d.adapterCmd(r.Arg))
+	case "notify":
+		reply(d.notifyCmd())
 	case "history":
 		reply(d.historyCmd(r.Arg))
 	case "start":
@@ -475,6 +477,16 @@ func (d *Daemon) lookupCmd(arg string) (string, error) {
 		text += "\nBLOCKED by your settings: " + reason
 	}
 	return text, nil
+}
+
+// notifyCmd sends a message, so that the user can see whether the system shows it.
+func (d *Daemon) notifyCmd() (string, error) {
+	const title, text = "AnyVPN Kill Switch", "This is a test message."
+	if t, ok := d.p.(NotifyTester); ok {
+		return t.NotifyTest(title, text)
+	}
+	d.p.Notify(title, text, false)
+	return "A test message was sent.", nil
 }
 
 func (d *Daemon) adapterCmd(arg string) (string, error) {

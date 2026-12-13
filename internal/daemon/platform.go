@@ -67,6 +67,13 @@ type Platform interface {
 	Sites() SiteSystem
 }
 
+// NotifyTester is a platform that can say what became of a message. The window
+// uses it to help people whose system does not show the messages.
+type NotifyTester interface {
+	// NotifyTest sends a message now. The answer is what to tell the user.
+	NotifyTest(title, text string) (string, error)
+}
+
 // SiteSystem is what protected sites need from the system.
 type SiteSystem interface {
 	// HostsFile is the path of the hosts file.
