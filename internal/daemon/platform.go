@@ -74,6 +74,15 @@ type NotifyTester interface {
 	NotifyTest(title, text string) (string, error)
 }
 
+// LocationReporter is a platform that can tell whether the location services of
+// the system are on: then the computer can be found from the Wi-Fi networks
+// around it, whatever address a VPN gives.
+type LocationReporter interface {
+	// Location is "on", "off", or "" when it cannot be told. It must answer at
+	// once: the window asks every second.
+	Location() string
+}
+
 // SiteSystem is what protected sites need from the system.
 type SiteSystem interface {
 	// HostsFile is the path of the hosts file.

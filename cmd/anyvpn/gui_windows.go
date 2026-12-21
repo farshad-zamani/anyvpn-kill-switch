@@ -105,6 +105,9 @@ func goGUI(action C.int, arg *C.wchar_t) {
 	case C.UI_NIC_SETTINGS:
 		go openAdapterSettings()
 		return
+	case C.UI_LOCATION_SETTINGS:
+		go C.sys_open_location_settings()
+		return
 	case C.UI_NIC_HIDE, C.UI_NIC_UNHIDE:
 		adapters.hide(strings.Fields(text), action == C.UI_NIC_HIDE)
 		return
@@ -189,9 +192,27 @@ func (w *window) watch() {
 		}
 	}
 	w.start()
-	for {
+	for i := 0; ; i++ {
 		w.refresh()
+		if i%3 == 0 {
+			w.location()
+		}
 		time.Sleep(time.Second)
+	}
+}
+
+// location shows whether the location services of Windows are on: then the
+// computer can be found from the Wi-Fi networks around it, VPN or not.
+func (w *window) location() {
+	on := C.sys_location_on() != 0
+	w.draw.Lock()
+	defer w.draw.Unlock()
+	if w.changed("location", strconv.FormatBool(on)) {
+		n := C.int(0)
+		if on {
+			n = 1
+		}
+		C.gui_location(n)
 	}
 }
 

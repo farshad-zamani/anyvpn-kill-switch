@@ -61,6 +61,8 @@ type mac struct {
 	proxyServer string
 	proxyPAC    string
 
+	location location
+
 	sites *macSites
 }
 
@@ -551,6 +553,26 @@ func (p *mac) NotifyTest(title, text string) (string, error) {
 		return "", fmt.Errorf("the message could not be sent: %w", err)
 	}
 	return "A test message was sent. If it does not appear, allow Script Editor in System Settings > Notifications, and turn Focus off.", nil
+}
+
+// Location tells whether Location Services are on. The setting belongs to the
+// location service, which keeps it in its own preferences.
+func (p *mac) Location() string { return p.location.get(macLocation) }
+
+func macLocation() string {
+	const prefs = "/var/db/locationd/Library/Preferences/ByHost/com.apple.locationd"
+	if out, err := output("/usr/bin/defaults", "read", prefs, "LocationServicesEnabled"); err == nil {
+		if v := unixnet.Location(out); v != "" {
+			return v
+		}
+	}
+	// older systems keep it under the hardware's own name
+	out, err := output("/usr/bin/sudo", "-u", "_locationd", "/usr/bin/defaults", "-currentHost", "read",
+		"com.apple.locationd", "LocationServicesEnabled")
+	if err != nil {
+		return ""
+	}
+	return unixnet.Location(out)
 }
 
 func (p *mac) Proxy() (string, string) {

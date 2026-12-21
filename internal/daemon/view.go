@@ -68,6 +68,7 @@ type View struct {
 	Autostart bool       `json:"autostart"`
 	Standby   bool       `json:"standby"` // protection is off
 	Update    updateView `json:"update"`
+	Location  string     `json:"location"` // location services: "on", "off" or "" (not known)
 }
 
 const maxRows = 120
@@ -186,6 +187,9 @@ func (d *Daemon) View() View {
 		Autostart: cfg.Autostart,
 		Standby:   !s.on,
 		Update:    d.upd.view(),
+	}
+	if l, ok := d.p.(LocationReporter); ok {
+		u.Location = l.Location()
 	}
 	if snap.IP.IsValid() {
 		u.Current = snap.IP.String()

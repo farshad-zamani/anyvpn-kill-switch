@@ -54,6 +54,8 @@ type linux struct {
 	proxyServer string
 	proxyPAC    string
 
+	location location
+
 	sites *linuxSites
 }
 
@@ -552,6 +554,45 @@ func (p *linux) NotifyTest(title, text string) (string, error) {
 		}
 	}
 	return "A test message was sent. If it does not appear, check that your desktop shows notifications.", nil
+}
+
+// Location tells whether the desktop lets programs find where the computer is.
+// That is GeoClue, switched on and off in the privacy settings of GNOME and the
+// desktops that share its settings; without GeoClue there is nothing to say.
+func (p *linux) Location() string { return p.location.get(linuxLocation) }
+
+func linuxLocation() string {
+	geoclue := false
+	for _, f := range []string{"/usr/libexec/geoclue", "/usr/lib/geoclue", "/usr/lib/geoclue-2.0/geoclue",
+		"/usr/lib/systemd/system/geoclue.service", "/lib/systemd/system/geoclue.service"} {
+		if _, err := os.Stat(f); err == nil {
+			geoclue = true
+			break
+		}
+	}
+	if !geoclue {
+		return ""
+	}
+	if _, err := exec.LookPath("gsettings"); err != nil {
+		return ""
+	}
+	answer := ""
+	for _, who := range people() {
+		cmd := exec.Command("gsettings", "get", "org.gnome.system.location", "enabled")
+		cmd.Env = who.env()
+		asUser(cmd, who.uid, who.gid)
+		out, err := cmd.Output()
+		if err != nil {
+			continue
+		}
+		switch unixnet.Location(string(out)) {
+		case "on":
+			return "on" // one person who allows it is enough
+		case "off":
+			answer = "off"
+		}
+	}
+	return answer
 }
 
 // Proxy reads the desktop's proxy setting (GNOME and those that share it).

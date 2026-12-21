@@ -251,3 +251,12 @@ func TestSSFilters(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestLocation(t *testing.T) {
+	for out, want := range map[string]string{"1\n": "on", "0\n": "off", "true\n": "on", "false\n": "off",
+		"'true'": "on", "": "", "The domain/default pair does not exist\n": ""} {
+		if got := Location(out); got != want {
+			t.Errorf("Location(%q) = %q, want %q", out, got, want)
+		}
+	}
+}

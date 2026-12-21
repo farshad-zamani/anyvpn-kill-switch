@@ -51,6 +51,8 @@ int      sys_user_away(uint32_t idleMs);
 void     sys_wait_process(uint32_t pid, uint32_t ms);
 void     sys_open(const wchar_t *url);
 void     sys_open_adapter_settings(void);
+int      sys_location_on(void);
+void     sys_open_location_settings(void);
 void     sys_console(int newWindow);
 void     sys_running(const wchar_t **apps, int napps, char *running);
 void     sys_paths_of(const wchar_t **names, int nnames, char *paths, int cap);
@@ -81,7 +83,7 @@ enum { UI_READY = 1, UI_APPROVE, UI_BLOCK, UI_CHECK, UI_POWER, UI_ADD_COUNTRY, U
        UI_SITE, UI_CONTACT, UI_ADD_ALWAYS, UI_DEL_ALWAYS, UI_ADD_GUARD, UI_DEL_GUARD, UI_GUARD_PICKED,
        UI_AUTOSTART, UI_RANGE_FROM_ROWS, UI_ADD_SITE, UI_DEL_SITE,
        UI_NICS_OPENED, UI_NICS_CLOSED, UI_NIC_ENABLE, UI_NIC_DISABLE, UI_NIC_PREFER, UI_NIC_AUTO, UI_NIC_SETTINGS,
-       UI_NIC_HIDE, UI_NIC_UNHIDE, UI_NIC_WATCH, UI_NIC_SHOW_HIDDEN };
+       UI_NIC_HIDE, UI_NIC_UNHIDE, UI_NIC_WATCH, UI_NIC_SHOW_HIDDEN, UI_LOCATION_SETTINGS };
 enum { UI_HEADLINE = 1, UI_DETAIL, UI_INFO, UI_WARNING, UI_UPDATE_BUTTON, UI_POWER_BUTTON, UI_VERSION, UI_SITE_BOX };
 /* kinds of questions: a notice; yes/no with No preselected; yes/no with Yes
    preselected; yes/no/cancel (answer 1 yes, 2 no, 0 cancel) */
@@ -101,6 +103,7 @@ int  gui_ask(const wchar_t *text, int kind);
 int  gui_menu(const wchar_t *lines, int at);
 int  gui_browse(wchar_t *paths, int cap);
 void gui_close(void);
+void gui_location(int on); /* Windows location services are on */
 /* the window of the network adapters */
 enum { UI_NIC_DISABLED = 1, UI_NIC_TUNNEL = 2, UI_NIC_PREFERRED = 4, UI_NIC_PRESENT = 8, /* of a row */
        UI_NIC_KEEP = 16, UI_NIC_HIDDEN = 32, UI_NIC_WATCHED = 64 };

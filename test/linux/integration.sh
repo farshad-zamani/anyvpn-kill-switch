@@ -117,6 +117,11 @@ say "the test message"
 out=$(anyvpn notify)
 check "it answers; nobody sits at a desktop here: $out" '[[ $out == *"no one is signed in"* || $out == *"notify-send is not installed"* ]]'
 
+say "the location services"
+# no GeoClue in the container: nothing is claimed
+out=$(anyvpn location)
+check "it answers: $out" '[[ $out == *"cannot be told"* || $out == *"Location services are o"* ]]'
+
 say "the program is killed"
 kill -9 $DAEMON
 wait $DAEMON 2>/dev/null

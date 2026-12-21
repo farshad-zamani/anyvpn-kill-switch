@@ -121,6 +121,26 @@ void sys_open(const wchar_t *url) {
 /* Opens the adapter page of Windows Settings. */
 void sys_open_adapter_settings(void) { explorer(L"ms-settings:network-advancedsettings"); }
 
+/* 1 while the location services of Windows are on: Windows, and the apps it
+   lets, can then tell where the computer is from the Wi-Fi networks around it,
+   whatever address a VPN gives. Only reads the setting. */
+int sys_location_on(void) {
+    DWORD v = 0, n = sizeof v;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Policies\\Microsoft\\Windows\\LocationAndSensors",
+                     L"DisableLocation", RRF_RT_REG_DWORD, NULL, &v, &n) == ERROR_SUCCESS && v == 1)
+        return 0;
+    wchar_t s[32];
+    DWORD sn = sizeof s;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE,
+                     L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location",
+                     L"Value", RRF_RT_REG_SZ, NULL, s, &sn) != ERROR_SUCCESS)
+        return 0; /* not known: nothing is claimed */
+    return _wcsicmp(s, L"Allow") == 0;
+}
+
+/* Opens the location page of Windows Settings. */
+void sys_open_location_settings(void) { explorer(L"ms-settings:privacy-location"); }
+
 /* The program has no console of its own. For the text panel a new one is
    created; for one line commands the caller's console is borrowed. */
 void sys_console(int newWindow) {

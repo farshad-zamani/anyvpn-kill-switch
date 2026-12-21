@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -253,6 +254,45 @@ func proxyURL(server string) string {
 		return ""
 	}
 	return server
+}
+
+// location keeps what the system said about its location services. Asking runs
+// a system tool, so the answer is renewed in the background at most every ten
+// seconds, and the window, which asks every second, never waits for it.
+type location struct {
+	mu      sync.Mutex
+	at      time.Time
+	last    string
+	reading bool
+}
+
+// get returns the last answer of read: "on", "off" or "".
+func (l *location) get(read func() string) string {
+	l.mu.Lock()
+	if l.reading || (!l.at.IsZero() && time.Since(l.at) < 10*time.Second) {
+		defer l.mu.Unlock()
+		return l.last
+	}
+	l.reading = true
+	first := l.at.IsZero()
+	l.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		v := read()
+		l.mu.Lock()
+		l.at, l.last, l.reading = time.Now(), v, false
+		l.mu.Unlock()
+		close(done)
+	}()
+	if first { // the first answer is worth a short wait
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.last
 }
 
 // asUser makes a command run with the rights of a user, without root's groups.

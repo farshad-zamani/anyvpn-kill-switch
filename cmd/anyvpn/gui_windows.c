@@ -36,6 +36,7 @@ extern void goGUI(int action, wchar_t *arg);
 #define WM_G_NIC_STATUS (WM_APP + 32)
 #define WM_G_NIC_BUSY   (WM_APP + 33)
 #define WM_G_NIC_ASK    (WM_APP + 34)
+#define WM_G_LOCATION   (WM_APP + 35)
 
 #define NIC_CLASS L"AnyVPNAdapters"
 #define NIC_W 800
@@ -48,7 +49,7 @@ enum {
     ID_ALWAYS, ID_ALWAYS_COUNTRY, ID_ADD_ALWAYS, ID_DEL_ALWAYS,
     ID_ROWS, ID_ROW_ALLOW, ID_ROW_BLOCK, ID_ROW_REMOVE, ID_RANGE_SIZE, ID_RANGE, ID_ADD_RANGE, ID_RANGE_HINT,
     ID_GUARD, ID_ADD_GUARD, ID_DEL_GUARD, ID_SITES, ID_SITE, ID_ADD_SITE, ID_DEL_SITE, ID_AUTOSTART,
-    ID_HINT, ID_INFO, ID_WARNING, ID_FOOT_SITE, ID_FOOT_CONTACT, ID_FOOT_VERSION, ID_NICS,
+    ID_HINT, ID_INFO, ID_WARNING, ID_FOOT_SITE, ID_FOOT_CONTACT, ID_FOOT_VERSION, ID_NICS, ID_LOCATION,
     ID_NIC_INTRO = 301, ID_NIC_LIST, ID_NIC_ENABLE, ID_NIC_DISABLE, ID_NIC_PREFER, ID_NIC_AUTO,
     ID_NIC_SETTINGS, ID_NIC_CLOSE, ID_NIC_STATUS, ID_NIC_HIDE, ID_NIC_SHOW_HIDDEN
 };
@@ -64,6 +65,7 @@ static int headerColor;
 static wchar_t headline[160] = L"Starting", detail[600] = L"";
 static int running, canApprove, protecting, rowsSelected, blockedSelected, alwaysSelected, guardSelected, siteSelected;
 static int filling; /* the list is being rewritten: selection changes are not the user's */
+static int locationOn; /* Windows location services are on: a pin and a note in the footer */
 
 #define S(v) MulDiv((v), dpi, 96)
 
@@ -115,6 +117,83 @@ static void column(HWND list, int i, const wchar_t *name, int width) {
     c.pszText = (wchar_t *)name;
     c.cx = S(width);
     SendMessageW(list, LVM_INSERTCOLUMNW, i, (LPARAM)&c);
+}
+
+/* Width in pixels of a text in a font. */
+static int text_width(HFONT f, const wchar_t *text) {
+    HDC dc = GetDC(wnd);
+    HGDIOBJ old = SelectObject(dc, f);
+    SIZE z = {0, 0};
+    GetTextExtentPoint32W(dc, text, (int)wcslen(text), &z);
+    SelectObject(dc, old);
+    ReleaseDC(wnd, dc);
+    return z.cx;
+}
+
+#define LOCATION_TEXT L"Location is on: this computer can be located"
+#define CONTACT_TEXT L"Web Design \x00B7 SEO \x00B7 Digital Marketing  \x2014  Need a website or better Google rankings? "
+#define CONTACT_LINK L"Talk to CloudTart."
+
+/* The note about location services, bottom right, with a pin painted before it.
+   Hidden until Windows reports them on. */
+static RECT locationPin;
+static void location_note(void) {
+    const wchar_t *link = L"  \x00B7  <a>Settings</a>";
+    wchar_t text[200];
+    _snwprintf(text, 199, L"%ls%ls", LOCATION_TEXT, link);
+    text[199] = 0;
+    int w = text_width(fontSmall, LOCATION_TEXT L"  \x00B7  Settings") + S(6);
+    int right = S(WIN_W - 14), x = right - w, y = S(612);
+    HWND c = CreateWindowExW(0, WC_LINK, text, WS_CHILD | WS_TABSTOP, x, y, w, S(19), wnd,
+                             (HMENU)(INT_PTR)ID_LOCATION, GetModuleHandleW(NULL), NULL);
+    SendMessageW(c, WM_SETFONT, (WPARAM)fontSmall, TRUE);
+    SetRect(&locationPin, x - S(16), y + S(1), x - S(4), y + S(17));
+    /* the line of the contact link ends before the note */
+    int contact = text_width(fontSmall, CONTACT_TEXT CONTACT_LINK) + S(8);
+    int room = locationPin.left - S(12) - S(64);
+    SetWindowPos(item(ID_FOOT_CONTACT), NULL, 0, 0, contact < room ? contact : room, S(19),
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+    HWND tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                               CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, wnd, NULL,
+                               GetModuleHandleW(NULL), NULL);
+    if (tip) {
+        TOOLINFOW ti;
+        memset(&ti, 0, sizeof ti);
+        ti.cbSize = sizeof ti;
+        ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        ti.hwnd = wnd;
+        ti.uId = (UINT_PTR)c;
+        ti.lpszText = L"The location services of Windows are on. Windows, and the apps it allows, can tell "
+                      L"where this computer is from the Wi-Fi networks around it, also while a VPN hides "
+                      L"your address. Turn them off in Settings if you do not need them.";
+        SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, S(360));
+        SendMessageW(tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+        SendMessageW(tip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 20000);
+    }
+}
+
+/* A map pin: a round head and a point below it. */
+static void paint_pin(HDC dc, const RECT *r) {
+    int w = r->right - r->left, h = r->bottom - r->top;
+    HBRUSH b = CreateSolidBrush(RGB(176, 88, 0));
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(176, 88, 0));
+    HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, pen);
+    int d = w; /* the head is as wide as the pin */
+    POINT tip[3] = {{r->left + w / 7, r->top + d * 5 / 8}, {r->right - w / 7, r->top + d * 5 / 8},
+                    {r->left + w / 2, r->bottom - 1}};
+    Polygon(dc, tip, 3);
+    Ellipse(dc, r->left, r->top, r->right, r->top + d);
+    HBRUSH hole = CreateSolidBrush(RGB(247, 243, 239));
+    SelectObject(dc, hole);
+    SelectObject(dc, GetStockObject(NULL_PEN));
+    Ellipse(dc, r->left + w * 3 / 10, r->top + d * 3 / 10, r->right - w * 3 / 10 + 1, r->top + d * 7 / 10 + 1);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(hole);
+    DeleteObject(b);
+    DeleteObject(pen);
+    (void)h;
 }
 
 static void create_controls(const wchar_t *version) {
@@ -186,12 +265,12 @@ static void create_controls(const wchar_t *version) {
     label(L"", 18, 542, WIN_W - 36, 34, ID_WARNING, font);
 
     link(L"Made by CloudTart  \x00B7  <a>cloudtart.com</a>", 64, 590, 560, 19, ID_FOOT_SITE, font);
-    link(L"Web Design \x00B7 SEO \x00B7 Digital Marketing  \x2014  Need a website or better Google rankings? <a>Talk to CloudTart.</a>",
-         64, 612, 700, 19, ID_FOOT_CONTACT, fontSmall);
+    link(CONTACT_TEXT L"<a>" CONTACT_LINK L"</a>", 64, 612, 700, 19, ID_FOOT_CONTACT, fontSmall);
     wchar_t v[160];
     _snwprintf(v, 159, L"v%ls  \x00B7  <a>Check for updates</a>", version);
     v[159] = 0;
     link(v, WIN_W - 170, 590, 156, 19, ID_FOOT_VERSION, fontSmall);
+    location_note();
 }
 
 static void enable_controls(void) {
@@ -403,6 +482,7 @@ static void paint(HWND h) {
         SelectObject(mem, prev);
         DeleteDC(mem);
     }
+    if (locationOn) paint_pin(dc, &locationPin);
     SelectObject(dc, old);
     EndPaint(h, &ps);
 }
@@ -863,16 +943,17 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             if (n->idFrom == ID_FOOT_SITE) emit(UI_SITE, L"");
             if (n->idFrom == ID_FOOT_CONTACT) emit(UI_CONTACT, L"");
             if (n->idFrom == ID_FOOT_VERSION) emit(UI_CHECK_UPDATE, L"");
+            if (n->idFrom == ID_LOCATION) emit(UI_LOCATION_SETTINGS, L"");
         }
         return 0;
     }
     case WM_CTLCOLORSTATIC: {
         HDC dc = (HDC)w;
         int id = GetDlgCtrlID((HWND)l);
-        int onFooter = id == ID_FOOT_SITE || id == ID_FOOT_CONTACT || id == ID_FOOT_VERSION;
+        int onFooter = id == ID_FOOT_SITE || id == ID_FOOT_CONTACT || id == ID_FOOT_VERSION || id == ID_LOCATION;
         int quiet = id == ID_INFO || id == ID_HINT || id == ID_RANGE_HINT;
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, quiet ? RGB(110, 110, 110) : id == ID_WARNING ? RGB(176, 88, 0)
+        SetTextColor(dc, quiet ? RGB(110, 110, 110) : id == ID_WARNING || id == ID_LOCATION ? RGB(176, 88, 0)
                          : onFooter ? RGB(88, 70, 60) : RGB(25, 25, 25));
         SetBkColor(dc, onFooter ? RGB(247, 243, 239) : RGB(255, 255, 255));
         return (LRESULT)(onFooter ? footer : white);
@@ -929,6 +1010,13 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         nicHidden = HIWORD(w);
         nic_fill((const wchar_t *)l);
         return 0;
+    case WM_G_LOCATION:
+        if (locationOn != (int)w) {
+            locationOn = (int)w;
+            ShowWindow(item(ID_LOCATION), locationOn ? SW_SHOWNA : SW_HIDE);
+            InvalidateRect(h, &locationPin, TRUE);
+        }
+        return 0;
     case WM_G_NIC_STATUS:
         if (nicWnd) SetDlgItemTextW(nicWnd, ID_NIC_STATUS, (const wchar_t *)l);
         return 0;
@@ -984,7 +1072,7 @@ static HFONT make_font(int points, int weight) {
 void gui_run(const wchar_t *version) {
     HINSTANCE inst = GetModuleHandleW(NULL);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED); /* for the file chooser */
-    INITCOMMONCONTROLSEX cc = {sizeof cc, ICC_LISTVIEW_CLASSES | ICC_LINK_CLASS | ICC_STANDARD_CLASSES};
+    INITCOMMONCONTROLSEX cc = {sizeof cc, ICC_LISTVIEW_CLASSES | ICC_LINK_CLASS | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
     InitCommonControlsEx(&cc);
     HDC screen = GetDC(NULL);
     dpi = GetDeviceCaps(screen, LOGPIXELSY);
@@ -1058,6 +1146,7 @@ int  gui_browse(wchar_t *paths, int cap) {
     return (int)post(WM_G_BROWSE, 0, (LPARAM)&b);
 }
 void gui_close(void) { if (ready) PostMessageW(wnd, WM_G_CLOSE, 0, 0); }
+void gui_location(int on) { post(WM_G_LOCATION, on ? 1 : 0, 0); }
 void gui_nic_list(int havePreference, int hidden, const wchar_t *lines) {
     post(WM_G_NIC_LIST, MAKEWPARAM(havePreference, hidden), (LPARAM)lines);
 }

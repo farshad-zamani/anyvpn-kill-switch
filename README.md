@@ -101,6 +101,11 @@ The icon in the tray, the title bar and the task bar shows the state at a glance
 
 ![Tray icon states: green protected, red blocked, yellow checking, grey off](docs/tray-icon-states.png)
 
+## What's new in 1.4.5
+
+- **Location services**: a pin at the bottom right of the window shows when
+  the system's location services are on, with a link to turn them off.
+
 ## What's new in 1.4.4
 
 - **A VPN's own firewall** (macOS): with the firewall of your VPN program
@@ -489,6 +494,7 @@ All need administrator rights, for example `sudo anyvpn status`.
 | `site list \| add <domain> \| remove <domain or n>` | Websites open only while protected |
 | `adapter auto\|always\|off` | Lock traffic to the VPN adapter |
 | `notify` | Send a test message (Linux, macOS) |
+| `location` | Whether the system's location services are on (Linux, macOS) |
 | `ui` | Open the window |
 | `log`, `update`, `cleanup`, `version` | Log, update check, remove every rule |
 

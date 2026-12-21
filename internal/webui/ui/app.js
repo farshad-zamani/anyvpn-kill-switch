@@ -111,6 +111,20 @@ function drawMessages(system) {
   $('#notify-settings').hidden = system !== 'macOS';
 }
 
+// Location services find the computer from the Wi-Fi networks around it, whatever
+// address a VPN gives; shown only while the system says they are on.
+const locationHelp = {
+  macOS: 'Location Services of macOS are on. macOS, and the apps it allows, can tell where this Mac is from the Wi-Fi networks around it, also while a VPN hides your address. Turn them off in System Settings → Privacy & Security → Location Services if you do not need them.',
+  Linux: 'The location services of your desktop are on. Programs it allows can tell where this computer is from the Wi-Fi networks around it, also while a VPN hides your address. Turn them off in the privacy settings of your desktop if you do not need them.',
+};
+
+function drawLocation(location, system) {
+  const on = location === 'on';
+  $('#location').hidden = !on;
+  $('#location').title = locationHelp[system] || '';
+  $('#location-settings').hidden = system !== 'macOS';
+}
+
 function fillList(id, items, label, remove) {
   if (!changed(id, items)) return;
   const list = $(id);
@@ -211,6 +225,7 @@ function draw(s) {
   if (changed('lockMode', s.lockMode)) $('#lock-mode').value = s.lockMode;
   $('#lock-note').textContent = s.lock ? s.lock.replace(/^ON:/, 'On:').replace(/^off:/, 'Off:') + '.' : '';
   if (changed('system', s.system)) drawMessages(s.system);
+  if (changed('location', [s.location, s.system])) drawLocation(s.location, s.system);
 
   fillList('#blocked', s.blocked, countryName, (cc) => run('country', 'unblock ' + cc));
   fillList('#always', s.always, countryName, (cc) => run('country', 'unallow ' + cc));

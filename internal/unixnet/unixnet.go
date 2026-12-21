@@ -452,3 +452,15 @@ func ToFilter(ips []netip.Addr) string {
 	}
 	return "( " + strings.Join(parts, " or ") + " )"
 }
+
+// Location reads the answer of a system tool about the location services:
+// "1" or "true" is "on", "0" or "false" is "off", anything else "" (not known).
+func Location(out string) string {
+	switch strings.Trim(strings.TrimSpace(out), "'\"") {
+	case "1", "true":
+		return "on"
+	case "0", "false":
+		return "off"
+	}
+	return ""
+}

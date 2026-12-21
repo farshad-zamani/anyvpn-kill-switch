@@ -460,6 +460,37 @@ func TestTestMessage(t *testing.T) {
 	}
 }
 
+// located is the stand-in system with location services.
+type located struct {
+	*fake
+	on string
+}
+
+func (l located) Location() string { return l.on }
+
+func TestLocation(t *testing.T) {
+	w := newWorld(t)
+	d := w.start()
+	if r := w.must(d, "location", ""); !strings.Contains(r.Text, "cannot tell") || d.View().Location != "" {
+		t.Fatal("a system that cannot tell:", r.Text, d.View().Location)
+	}
+	for _, c := range []struct{ on, says string }{{"on", "can be located"}, {"off", "are off"}, {"", "cannot be told"}} {
+		w2 := newWorld(t)
+		d2, err := New(located{w2.f, c.on}, w2.dirs, "1.3.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		d2.Start()
+		if r := w2.must(d2, "location", ""); !strings.Contains(r.Text, c.says) {
+			t.Errorf("%q: %s", c.on, r.Text)
+		}
+		if got := d2.View().Location; got != c.on {
+			t.Errorf("%q: the window shows %q", c.on, got)
+		}
+		d2.Close()
+	}
+}
+
 func TestUpdateCheckOnlyWhileProtected(t *testing.T) {
 	old := latest
 	defer func() { latest = old }()

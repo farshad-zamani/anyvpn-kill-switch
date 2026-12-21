@@ -124,6 +124,8 @@ func (d *Daemon) Handle(r Request) Response {
 		reply(d.adapterCmd(r.Arg))
 	case "notify":
 		reply(d.notifyCmd())
+	case "location":
+		reply(d.locationCmd(), nil)
 	case "history":
 		reply(d.historyCmd(r.Arg))
 	case "start":
@@ -487,6 +489,20 @@ func (d *Daemon) notifyCmd() (string, error) {
 	}
 	d.p.Notify(title, text, false)
 	return "A test message was sent.", nil
+}
+
+func (d *Daemon) locationCmd() string {
+	l, ok := d.p.(LocationReporter)
+	if !ok {
+		return "This system cannot tell whether its location services are on."
+	}
+	switch l.Location() {
+	case "on":
+		return "Location services are on: this computer can be located from the Wi-Fi networks around it, also through a VPN."
+	case "off":
+		return "Location services are off."
+	}
+	return "It cannot be told whether location services are on."
 }
 
 func (d *Daemon) adapterCmd(arg string) (string, error) {
